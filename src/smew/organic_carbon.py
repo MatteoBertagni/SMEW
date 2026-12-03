@@ -4,7 +4,7 @@
 Created on Mon Dec 16 12:19:42 2019
 """
 import numpy as np
-from numba import njit
+from smew._utils import _njit
 import smew
 from smew.errors import ErrorCode, _float_text, raise_for_error
 
@@ -20,7 +20,7 @@ def respiration(ADD, SOC_in, CO2_air_in, ratio_aut_het, soil, s, v, k_v, Zr, tem
     return result
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def _respiration(ADD, SOC_in, CO2_air_in, ratio_aut_het, soil, s, v, k_v, Zr, temp_soil, dt, conv_mol, tau_OC=None):
     """Return (results or None, error_code, error_message) for valid inputs.
 

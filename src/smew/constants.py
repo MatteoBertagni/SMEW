@@ -5,11 +5,11 @@ Created on Mon Dec 16 14:34:44 2019
 """
 
 import numpy as np
-from numba import njit
+from smew._utils import _njit
 
 
     
-@njit(nogil=True, error_model="numpy")
+@_njit
 def CO2_atm(conv_mol: float) -> float:
     """
     Atmospheric CO2.
@@ -18,7 +18,7 @@ def CO2_atm(conv_mol: float) -> float:
     return 412E-6/22.41*conv_mol # [mol-conv/l]
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def D_0() -> float:
     """
     Soil CO2 diffusivity.
@@ -27,7 +27,7 @@ def D_0() -> float:
     return 1.6E-5*3600*24 #free-air diffusion [m2/d]
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def Dw_0() -> float:
     """
     Solute diffusivity in soil water.
@@ -36,7 +36,7 @@ def Dw_0() -> float:
     return 1e-9*3600*24  # [m2/d]
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def plant_nutr_f() -> tuple[float, float, float, float]:
     """
     Percentage of nutrients in plant dry matter (ideally plant dependent).
@@ -52,7 +52,7 @@ def plant_nutr_f() -> tuple[float, float, float, float]:
     return v_f_Ca, v_f_Mg, v_f_K, v_f_Si
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def soil_hydraulic_const(soil: str) -> tuple[float, float, float, float]:
     """
     Campbell/Clapp-Hornberger hydraulic parameters.
@@ -148,7 +148,7 @@ def soil_hydraulic_const(soil: str) -> tuple[float, float, float, float]:
     return psi_s_log_cm, b, K_s, n
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def soil_const(
         soil: str,
         psi_h_mpa: float=-10.0,
@@ -189,7 +189,7 @@ def soil_const(
     return s_h, s_w, s_i, s_fc, b, K_s, n
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def min_const(mineral: str, conv_mol: float) -> tuple[
         float,  # MM_min
         float,  # k_diss_H
@@ -418,7 +418,7 @@ def min_const(mineral: str, conv_mol: float) -> tuple[
     return MM_min, k_diss_H, k_diss_w, k_diss_OH, n_H, n_OH, E_H, E_w, E_OH, min_st, K_sp
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def carb_weath_const(conv_mol: float) -> tuple[float, float, float, float, float, float]:
     """
     Carbonate weathering constants
@@ -442,7 +442,7 @@ def carb_weath_const(conv_mol: float) -> tuple[float, float, float, float, float
     return K_CaCO3, K_MgCO3, r_CaCO3, r_MgCO3, tau_CaCO3, tau_MgCO3
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def K_GT_CEC(soil: str, conv_mol: float) -> tuple[float, float, float, float, float]:
     """
     CEC constants (Gaines-Thomas).
@@ -493,7 +493,7 @@ def K_GT_CEC(soil: str, conv_mol: float) -> tuple[float, float, float, float, fl
     return K_CEC
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def K_Al(conv_mol: float) -> tuple[float, float, float, float]:
     """
     Aluminium speciation (pag. 398 Weil and Brady).
@@ -512,7 +512,7 @@ def K_Al(conv_mol: float) -> tuple[float, float, float, float]:
     return K1, K2, K3, K4
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def K_C(T_K: float, conv_mol: float) -> tuple[float, float, float, float]:
     """
     Carbonate speciation [Stumm and Morgan, 1996].
@@ -536,7 +536,7 @@ def K_C(T_K: float, conv_mol: float) -> tuple[float, float, float, float]:
     return k1, k2, k_w, k_H
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def MM(conv_mol: float) -> tuple[float, float, float, float, float, float, float, float]:
     """
     Molar masses [g/mol].

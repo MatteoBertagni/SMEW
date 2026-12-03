@@ -12,7 +12,7 @@ import json
 import smew
 import pyeto
 from smew._native import _equations, _minpack
-from smew._native._numba import _native_solve
+from smew._native._numba import _solve_address, _solve_with_cminpack
 
 
 installed = distribution("smew")
@@ -23,7 +23,7 @@ assert files, "Missing wheel RECORD"
 recorded = {Path(installed.locate_file(item)).resolve() for item in files}
 for module in (smew, pyeto, _equations, _minpack):
     assert Path(module.__file__).resolve() in recorded, module.__file__
-assert _native_solve is not None
+assert _solve_with_cminpack is not None and _solve_address
 assert any(str(item).endswith("/licenses/LICENSE.txt") for item in files)
 assert any(str(item).endswith("/licenses/third_party/pyeto/LICENSE.txt")
            for item in files)

@@ -82,6 +82,10 @@ def collect_outputs(*, helpers_only=False):
         record("soil/" + soil, smew.soil_const(soil))
         for model in ("ding2016", "campbell"):
             record(f"pores/{soil}/{model}", smew.soil_pore_pdf(soil, model, 50))
+    # Call sub-helpers directly so they are exercised even when callers load from Numba's disk cache.
+    smew.soil_hydraulic_const("loam")
+    smew.pore_pdf_ding2016("loam", 50)
+    smew.pore_pdf_campbell("loam", 50)
     for soil in soil_names:
         record("K_GT_CEC/" + soil, smew.K_GT_CEC(soil, 1.))
     call(soil_pores._gradient, np.array([1., 2., 8., 10.]), np.array([0., .2, 1., 2.]))

@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # -*- coding: utf-8 -*-
-from numba import njit
+from smew._utils import _njit
 from numba.typed import List
 import numpy as np
 from numpy.typing import NDArray
 from smew.errors import ErrorCode, _float_text, raise_for_error
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def get_stage_boundaries(
     stage_array: NDArray[np.int8],
     target_stage: int
@@ -49,7 +49,7 @@ def get_stage_boundaries(
     return out_starts, out_stops
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def get_season_boundaries(
     stage_array: NDArray[np.int8]
 ) -> tuple[NDArray[np.int32], NDArray[np.int32]]:
@@ -89,7 +89,7 @@ def get_season_boundaries(
 #------------------------------------------------------------------------------
  # vegetation growth
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def veg(v_in, T_v, k_v, t0_v, temp_soil,dt):
 
     v = np.zeros(len(temp_soil))
@@ -135,7 +135,7 @@ def veg_seasonal(
     return result
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def _veg_seasonal(growing_stage, k_v, f_v_in):
     """Return ((biomass, harvest) or None, code, message).
 
@@ -200,7 +200,7 @@ veg_seasonal_numba = _veg_seasonal
 
 #------------------------------------------------------------------------------
  # active uptake [Ca, Mg, K, Si] inspired by Porporato et al (2003, AWR)  and Porporato (2021, ecohydrology book)
-@njit(nogil=True, error_model="numpy")
+@_njit
 def up_act(v, delta_v, xi, dt, T, Ca, Mg, K, Si, Dw, Zr, k_v, RAI, root_d):
 
     UP_act = np.zeros(len(xi))

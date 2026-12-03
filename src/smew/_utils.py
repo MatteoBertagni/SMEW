@@ -3,6 +3,8 @@
 
 
 import logging
+import os
+from pathlib import Path
 import warnings
 
 import numpy as np
@@ -23,8 +25,62 @@ CEC_CALCIUM_SYSTEM = 3
 F_CEC_ALK_TO_CONC_SYSTEM = 4
 TOTAL_TO_CEC_SYSTEM = 5
 
+_CACHE_ENABLED = os.environ.get("SMEW_NUMBA_CACHE", "1") != "0"
+_cache_fallback_warned = False
 
-@njit
+
+def _compute_package_stamp():
+    """Snapshot (relpath, mtime_ns, size) for all Python sources in smew."""
+    package_dir = Path(__file__).resolve().parent
+    entries = []
+    for path in sorted(package_dir.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        stat = path.stat()
+        entries.append(
+            (path.relative_to(package_dir).as_posix(), stat.st_mtime_ns, stat.st_size)
+        )
+    return tuple(entries)
+
+
+_PACKAGE_STAMP = _compute_package_stamp() if (not config.DISABLE_JIT and _CACHE_ENABLED) else ()
+
+
+def _warn_cache_disabled(reason):
+    global _cache_fallback_warned
+    if not _cache_fallback_warned:
+        _cache_fallback_warned = True
+        logging.getLogger(__name__).warning(
+            "SMEW disabled Numba disk caching (%s); continuing without disk cache.",
+            reason,
+        )
+
+
+def _njit(function=None, *, nogil=True, error_model="numpy"):
+    """Compile a function with Numba disk caching and package-wide invalidation."""
+    def decorate(func):
+        if config.DISABLE_JIT or not _CACHE_ENABLED:
+            return njit(nogil=nogil, error_model=error_model)(func)
+        try:
+            compiled = njit(cache=True, nogil=nogil, error_model=error_model)(func)
+        except RuntimeError as error:
+            if "cannot cache" not in str(error).lower():
+                raise
+            _warn_cache_disabled(error)
+            return njit(cache=False, nogil=nogil, error_model=error_model)(func)
+        cache_file = getattr(getattr(compiled, "_cache", None), "_cache_file", None)
+        if hasattr(cache_file, "_source_stamp"):
+            cache_file._source_stamp = _PACKAGE_STAMP
+            return compiled
+        _warn_cache_disabled("unsupported Numba cache layout")
+        return njit(cache=False, nogil=nogil, error_model=error_model)(func)
+
+    if function is not None:
+        return decorate(function)
+    return decorate
+
+
+@_njit
 def _solver_work_size(n_unknowns):
     """Number of float64 values required by MINPACK hybrd's work buffer."""
     return n_unknowns * (3 * n_unknowns + 13) // 2
@@ -96,4 +152,4 @@ def _solver_njit(function):
     """
     if _solve_with_cminpack is None:
         return function
-    return njit(nogil=True, error_model="numpy")(function)
+    return _njit(function)

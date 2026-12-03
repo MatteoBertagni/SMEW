@@ -7,9 +7,8 @@ Created on Mon Dec 16 14:34:44 2019
 import warnings
 
 import numpy as np
-from numba import njit
 import smew
-from smew._utils import _solve_system, _solver_work_size, _solver_njit
+from smew._utils import _njit, _solve_system, _solver_work_size, _solver_njit
 from smew._utils import CEC_CALCIUM_SYSTEM, F_CEC_ALK_TO_CONC_SYSTEM, TOTAL_TO_CEC_SYSTEM
 from smew.errors import (
     ErrorCode, _float_text, _solver_error, raise_for_error,
@@ -74,7 +73,7 @@ def _conc_to_f_CEC(conc_in, pH_in, soil, conv_mol, conv_Al):
 #------------------------------------------------------------------------------
  # CEC fractions to conc 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def f_CEC_to_conc(f_CEC_in, pH_in, soil, conv_mol,conv_Al):
     #pH
     H = 10.0**(-pH_in) * conv_mol
@@ -278,7 +277,7 @@ def _total_to_f_CEC_and_conc(
 #------------------------------------------------------------------------------
  # Calibration of K constants on coupled f_CEC and conc measurements
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def f_CEC_and_conc_to_K(f_CEC_in, conc_in, pH_in, soil, conv_mol,conv_Al):
     #pH
     H = 10.0**(-pH_in) * conv_mol
