@@ -1,6 +1,4 @@
 
-import smew
-
 from smew._version import __version__
 
 from smew.biogeochem import (
@@ -41,9 +39,11 @@ from smew.hydroclimatic import (
 from smew.ic import (
     conc_to_f_CEC,
     f_CEC_to_conc,
+    f_CEC_Alk_to_conc,
     total_to_f_CEC_and_conc,
     f_CEC_and_conc_to_K,
     conc_to_f_CEC_numba,
+    f_CEC_Alk_to_conc_numba,
     total_to_f_CEC_and_conc_numba,
 )
 
@@ -85,3 +85,58 @@ from smew.complementary import (
     fig_IC,
     mov_avg
 )
+
+__all__ = [
+    "__version__",
+    "biogeochem_balance",
+    "biogeochem_balance_numba",
+    "biogeochem_balance2psd",
+    "ErrorCode",
+    "SMEWError",
+    "raise_for_error",
+    "D_0",
+    "Dw_0",
+    "CO2_atm",
+    "plant_nutr_f",
+    "soil_hydraulic_const",
+    "soil_const",
+    "carb_weath_const",
+    "min_const",
+    "K_GT_CEC",
+    "K_Al",
+    "K_C",
+    "MM",
+    "temp",
+    "ET0",
+    "rain_stoc",
+    "rain_stoc_season",
+    "conc_to_f_CEC",
+    "f_CEC_to_conc",
+    "f_CEC_Alk_to_conc",
+    "total_to_f_CEC_and_conc",
+    "f_CEC_and_conc_to_K",
+    "conc_to_f_CEC_numba",
+    "f_CEC_Alk_to_conc_numba",
+    "total_to_f_CEC_and_conc_numba",
+    "psd_evol",
+    "psd_number_from_mass",
+    "sil_Wr",
+    "sil_Omega",
+    "wetness_SA",
+    "wet_f_Anand",
+    "normalized_cumulative_area",
+    "carb_W",
+    "moisture_balance",
+    "soil_pore_pdf",
+    "pore_pdf_ding2016",
+    "pore_pdf_campbell",
+    "respiration",
+    "respiration_numba",
+    "veg",
+    "veg_seasonal",
+    "veg_seasonal_numba",
+    "up_act",
+    "fig_CEC",
+    "fig_IC",
+    "mov_avg",
+]
