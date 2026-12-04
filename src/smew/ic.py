@@ -106,7 +106,7 @@ def f_CEC_to_conc(f_CEC_in, pH_in, soil, conv_mol,conv_Al):
  # CEC fractions and Alk for recalibrating K_Ca_H and concentrations
 
 def f_CEC_Alk_to_conc(f_CEC_in, K_CEC, pH_in, Alk_in, conv_mol,conv_Al):
-    """Calculate CEC fractions with Python/SciPy or Numba/cminpack."""
+    """Recalculate dissolved cation concentrations and K_Ca_H from CEC fractions and alkalinity."""
     # Ensure inputs are contiguous float64 arrays for Numba compilation and C double* compatibility.
     result, error_code, error_message, _ = _f_CEC_Alk_to_conc(
         np.ascontiguousarray(f_CEC_in, dtype=np.float64),
@@ -148,7 +148,7 @@ def _f_CEC_Alk_to_conc(f_CEC_in, K_CEC, pH_in, Alk_in, conv_mol,conv_Al):
         _, error_code, error_message = _solver_error(
             status, residual, ErrorCode.F_CEC_ALK_TO_CONC_RESIDUAL, ErrorCode.F_CEC_ALK_TO_CONC_SOLVER_INPUT,
             'ic.f_CEC_Alk_to_conc'
-            + '; Initial guess (Ca) =' + _float_text(Ca)
+            + '; trial_Ca=' + _float_text(Ca)
             + '; pH=' + _float_text(pH_in)
             + ', f_Ca=' + _float_text(f_Ca)
             + ', K_Ca_Mg=' + _float_text(K_Ca_Mg)
@@ -302,6 +302,15 @@ def f_CEC_and_conc_to_K(f_CEC_in, conc_in, pH_in, soil, conv_mol,conv_Al):
     K_CEC = [K_Ca_Mg, K_Ca_K, K_Ca_Na, K_Ca_Al, K_Ca_H]
 
     return K_CEC
+
+
+@_solver_njit
+def f_CEC_Alk_to_conc_numba(f_CEC_in, K_CEC, pH_in, Alk_in, conv_mol, conv_Al):
+    """Return ((conc_in, K_Ca_H) or None, error_code, error_message) for Numba callers."""
+    result, error_code, error_message, _ = _f_CEC_Alk_to_conc(
+        f_CEC_in, K_CEC, pH_in, Alk_in, conv_mol, conv_Al,
+    )
+    return result, error_code, error_message
 
 
 conc_to_f_CEC_numba = _conc_to_f_CEC
