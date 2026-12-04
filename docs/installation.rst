@@ -10,6 +10,10 @@ As in the README, the basic installation is:
 
    pip install smew
 
+To also include optional extras from PyPI, install e.g.
+``pip install "smew[notebooks]"`` (for the Jupyter notebooks) or
+``pip install "smew[all]"`` (``dev``, ``docs``, and ``notebooks``).
+
 Use Python 3.11 or newer. If a ready-to-install package (called a *wheel*) is
 available for your system and Python version, it already contains the fast
 versions of the model equations and the cminpack solver used to solve them.
@@ -78,18 +82,23 @@ Activate your virtual environment, then **choose one** editable install option.
    pip install spin
    spin install-python
 
-After either Spin install, you can add the development and documentation tools
-without rebuilding SMEW. Run this in the same virtual environment:
+After either Spin install, you can add optional extras from your local
+checkout without pulling from PyPI. Run this in the same virtual environment
+(prefix with ``SMEW_BUILD_NATIVE=0`` if you installed without a C compiler):
 
 .. code-block:: bash
 
-   pip install "smew[dev,docs]"
+   pip install -e ".[dev,docs]"        # testing, packaging, and documentation tools
+   pip install -e ".[notebooks]"       # pandas and JupyterLab for the notebooks
+   pip install -e ".[all]"             # all optional extras (dev, docs, notebooks)
 
 The ``dev`` extra installs the testing, packaging and marimo tools; ``docs``
-installs Sphinx and the Jupyter notebook execution dependencies. Both include
-Spin, which provides the development commands below on all platforms. Omit either
-extra when it is not needed. Building the C extensions requires a C compiler
-(GCC/Clang on Linux or macOS, or MSVC Build Tools on Windows).
+installs Sphinx and the Jupyter notebook execution dependencies; ``notebooks``
+installs ``pandas``, ``jupyterlab`` and ``ipykernel`` for running the example
+and comparison notebooks; ``all`` installs all three. Both ``dev`` and ``docs``
+include Spin, which provides the development commands below on all platforms.
+Omit any extra when it is not needed. Building the C extensions requires a C
+compiler (GCC/Clang on Linux or macOS, or MSVC Build Tools on Windows).
 Pip installs Cython and the other build dependencies in
 an isolated build environment. cminpack is bundled in the repository; no
 separate MINPACK library is required.
@@ -195,7 +204,8 @@ Each command uses the Python interpreter running Spin.
    * - ``spin update-baseline --case default``
      - Intentionally replace one regression baseline after reviewing a change.
    * - ``spin clean-build``
-     - Remove generated native extensions, ``build/``, ``dist/`` and egg metadata.
+     - Remove generated native extensions, Numba cache files (``*.nbc``, ``*.nbi``),
+       ``build/``, ``dist/`` and egg metadata.
    * - ``spin clean-docs``
      - Remove ``docs/_build/``, ``docs/_generated/`` and ``docs/.jupyter_cache/``.
    * - ``spin clean``
