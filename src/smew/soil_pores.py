@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 import numpy as np
-from numba import njit
+from smew._utils import _njit
 from .constants import soil_hydraulic_const
 
 #------------------------------------------------------------------------------
@@ -33,7 +33,7 @@ MPA_TO_CM_H2O = 10197.16213
 
 #------------------------------------------------------------------------------
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def _ding2016_parameters(soil):
     if soil == "loamy sand":
         soil = "sand"
@@ -45,7 +45,7 @@ def _ding2016_parameters(soil):
     raise ValueError("Invalid soil type!")
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def _gradient(values, coordinates):
     """NumPy's default 1D gradient on nonuniform coordinates."""
     if len(values) < 2:
@@ -64,7 +64,7 @@ def _gradient(values, coordinates):
     return result
 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def pore_pdf_ding2016(soil, n_points=500, h_min=10.0, h_max=10*MPA_TO_CM_H2O):
     
     """
@@ -111,7 +111,7 @@ def pore_pdf_ding2016(soil, n_points=500, h_min=10.0, h_max=10*MPA_TO_CM_H2O):
  
 #------------------------------------------------------------------------------
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def pore_pdf_campbell(soil, n_points=500, h_max=10*MPA_TO_CM_H2O):
     
     """
@@ -155,7 +155,7 @@ def pore_pdf_campbell(soil, n_points=500, h_max=10*MPA_TO_CM_H2O):
 
 #------------------------------------------------------------------------------
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def soil_pore_pdf(soil, pore_model="ding2016", n_points=500, h_min=10.0, h_max=10*MPA_TO_CM_H2O):
         
     """

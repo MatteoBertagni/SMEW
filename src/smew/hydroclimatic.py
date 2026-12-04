@@ -4,14 +4,14 @@
 Created on Thu Dec 12 10:30:44 2019
 """
 import numpy as np
-from numba import njit
+from smew._utils import _njit
 import pyeto as eto
 
 
 #--------------------------------------------------------------------------------------------------
 # air and soil temperature
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def temp(latitude,temp_av, temp_ampl_yr, temp_ampl_d, Zr,t_end,dt,day1):
          
     #air temperature
@@ -80,7 +80,7 @@ def ET0(latitude,altitude,temp_air,temp_soil,temp_min,temp_max, wind,albedo,Zr,c
 #--------------------------------------------------------------------------------------------------
 # stochastic rain 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def rain_stoc(lamda, alfa, t_end, dt):
     
     # simulated event number
@@ -110,7 +110,7 @@ def rain_stoc(lamda, alfa, t_end, dt):
 #--------------------------------------------------------------------------------------------------
 # stochastic rain with seasonality 
 
-@njit(nogil=True, error_model="numpy")
+@_njit
 def rain_stoc_season(lamda, alfa, t_end, dt):
     
     days = np.array([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]) # month days

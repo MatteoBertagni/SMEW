@@ -133,6 +133,7 @@ def test_cleanup_is_scoped_and_repeatable(tmp_path, monkeypatch, name):
         "src/smew.egg-info/PKG-INFO", "src/smew/_native/_equations.test.so",
         "src/smew/_native/_equations.test.pyd", "src/smew/_native/_minpack.test.so",
         "src/smew/_native/_minpack.test.pyd", "src/smew/_native/_minpack.c",
+        "src/smew/__pycache__/biogeochem.nbc", "src/smew/__pycache__/biogeochem.nbi",
     ]
     docs_files = ["docs/_build/index.html", "docs/_generated/Example.ipynb", "docs/.jupyter_cache/cache"]
     source_files = [

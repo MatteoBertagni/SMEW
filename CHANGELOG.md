@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.0
+
+### Added
+
+- Persistent on-disk Numba caching for compiled SMEW functions, including
+  `cminpack` solver callers via a cache-safe LLVM symbol bridge (`smew_solve`),
+  greatly reducing cold-start time across Python sessions.
+- Automatic package-wide cache invalidation when any SMEW Python source file
+  changes, safe fallback to uncached JIT on read-only environments or
+  unsupported Numba cache layouts, and `SMEW_NUMBA_CACHE=0` to disable disk
+  caching.
+
+### Changed
+
+- `spin clean` and `spin clean-build` now also remove Numba cache files
+  (`*.nbc`, `*.nbi`) under `src/smew/`.
+
 ## 1.4.0
 
 ### Added

@@ -21,7 +21,7 @@ Article: [https://doi.org/10.1029/2024MS004224](https://doi.org/10.1029/2024MS00
 Documentation: [https://matteobertagni.github.io/SMEW/](https://matteobertagni.github.io/SMEW/)\
 Zenodo repository: [https://doi.org/10.5281/zenodo.14356660](https://doi.org/10.5281/zenodo.14356660)\
 GitHub repository: [https://github.com/MatteoBertagni/SMEW](https://github.com/MatteoBertagni/SMEW)\
-PyPi package: [https://pypi.org/project/smew](https://pypi.org/project/smew)
+PyPI package: [https://pypi.org/project/smew](https://pypi.org/project/smew)
 
 
 ## Quick start
@@ -41,7 +41,7 @@ To run the model–experiment comparisons, download or clone the full repository
 stay together.
 If you move the files, update the data path near the top of each notebook.
 
-Other installation methods are documented in the [installation section](https://matteobertagni.github.io/SMEW/installation.html)
+Other installation methods are documented in the [installation section](https://matteobertagni.github.io/SMEW/installation.html).
 
 
 ## Choose how the model runs
@@ -49,8 +49,8 @@ Other installation methods are documented in the [installation section](https://
 SMEW provides two modes using the same chemical equations:
 
 - **Compiled mode (default):** uses Numba, Cython equations and cminpack for
-  faster simulations. The first calculation in each Python session includes
-  compilation time for Numba.
+  faster simulations. The first compiled calculation compiles and caches Numba
+  machine code on disk for reuse across Python sessions.
 - **Python mode:** uses Python equations and SciPy’s `fsolve`, making it easier
   to inspect calculations and test equation changes.
 

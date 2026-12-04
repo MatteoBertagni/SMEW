@@ -63,6 +63,9 @@ def _clean_build():
         "_equations*.so", "_equations*.pyd", "_minpack*.so", "_minpack*.pyd", "_minpack.c",
     ):
         _remove(native.glob(pattern))
+    package = ROOT / "src" / "smew"
+    for pattern in ("*.nbc", "*.nbi"):
+        _remove(package.rglob(pattern))
 
 
 def _clean_docs():

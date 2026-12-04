@@ -21,14 +21,17 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Intended Audience :: Science/Research"
 ]
 keywords = ["Scientific research"]
 dependencies = [
     "numpy>=2.0",
-    "pandas",
     "scipy",
-    "dill",
     "matplotlib",
     # Numba 0.62 is the last series providing Intel macOS wheels.
     "numba>=0.62,<0.63; sys_platform == 'darwin' and platform_machine == 'x86_64'",
@@ -54,6 +57,14 @@ dev = [
     "marimo>=0.19.7,<1",
     "pytest>=8,<10",
     "pytest-xdist[psutil]>=3.6,<4",
+]
+notebooks = [
+    "pandas",
+    "jupyterlab",
+    "ipykernel>=6,<8",
+]
+all = [
+    "smew[dev,docs,notebooks]",
 ]
 
 [tool.spin]

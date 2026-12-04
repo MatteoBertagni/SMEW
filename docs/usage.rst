@@ -49,8 +49,10 @@ chemistry calculations. Other numerical helpers can still use Numba.
 
 See :doc:`installation` for installation options.
 
-The first compiled calculation in each Python session includes preparation
-time, so run it once before measuring execution speed.
+The first compiled calculation compiles and caches Numba machine code on disk
+for reuse in later Python sessions (automatically invalidated when SMEW's source
+files change). Set ``SMEW_NUMBA_CACHE=0`` before importing SMEW to disable disk
+caching. Run a calculation once before measuring execution speed.
 
 Comparisons
 -----------

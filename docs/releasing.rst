@@ -27,8 +27,9 @@ releasing.
 Publish a release
 -----------------
 
-1. Set a new version in ``src/smew/_version.py`` and commit the change before
-   creating the release tag. PyPI versions cannot be overwritten.
+1. Update ``CHANGELOG.md``, set the new version in ``src/smew/_version.py``,
+   and commit and merge the changes to ``main`` before creating the release tag.
+   PyPI versions cannot be overwritten.
 2. Publish a GitHub release for that tag. This triggers the same source and
    wheel builds used for preview runs.
 3. Check the **Build and publish distributions** workflow. It uploads the
