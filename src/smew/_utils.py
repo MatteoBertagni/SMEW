@@ -47,7 +47,8 @@ _PACKAGE_STAMP = _compute_package_stamp() if (not config.DISABLE_JIT and _CACHE_
 
 
 def _warn_cache_disabled(reason):
-    global _cache_fallback_warned
+    global _CACHE_ENABLED, _cache_fallback_warned
+    _CACHE_ENABLED = False
     if not _cache_fallback_warned:
         _cache_fallback_warned = True
         logging.getLogger(__name__).warning(
