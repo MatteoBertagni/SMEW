@@ -2,7 +2,11 @@ name: Documentation
 
 on:
   push:
+    branches-ignore:
+      - gh-pages
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -11,32 +15,55 @@ permissions:
 jobs:
   docs:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      deploy: ${{ steps.meta.outputs.deploy }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+      - name: Determine documentation version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            echo "version=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+            echo "prerelease=${{ github.event.release.prerelease }}" >> "$GITHUB_OUTPUT"
+            if [[ "${{ github.repository }}" == "MatteoBertagni/SMEW" ]]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            if [[ "${{ github.repository }}" == "MatteoBertagni/SMEW" && "${{ github.ref }}" == "refs/heads/main" && "${{ github.event_name }}" != "pull_request" ]]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - name: Install model and documentation dependencies
         run: python -m pip install -e '.[docs]'
       - name: Build documentation and execute Example.ipynb
+        env:
+          SMEW_DOCS_VERSION: ${{ steps.meta.outputs.version }}
         run: python -m spin docs-check
       - uses: actions/upload-artifact@v4
         with:
           name: documentation
           path: docs/_build/html
           if-no-files-found: error
-      - name: Upload GitHub Pages artifact
-        if: github.repository == 'MatteoBertagni/SMEW' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/_build/html
 
   deploy:
-    if: github.repository == 'MatteoBertagni/SMEW' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: needs.docs.outputs.deploy == 'true'
     needs: docs
     runs-on: ubuntu-latest
     permissions:
+      contents: write
       pages: write
       id-token: write
     environment:
@@ -46,8 +73,57 @@ jobs:
       group: github-pages
       cancel-in-progress: false
     steps:
+      - name: Check out site update script
+        uses: actions/checkout@v4
+        with:
+          path: repo
+          sparse-checkout: .github/scripts
+      - name: Download built documentation
+        uses: actions/download-artifact@v4
+        with:
+          name: documentation
+          path: built-html
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Update versioned documentation tree on gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCS_VERSION: ${{ needs.docs.outputs.version }}
+          IS_PRERELEASE: ${{ needs.docs.outputs.prerelease }}
+        run: |
+          git init -b gh-pages site
+          git -C site remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git -C site ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git -C site fetch --depth=1 origin gh-pages
+            git -C site checkout -B gh-pages FETCH_HEAD
+          fi
+
+          args=(
+            --site-dir site
+            --html-dir built-html
+            --version "${DOCS_VERSION}"
+            --base-url "https://matteobertagni.github.io/SMEW/"
+          )
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          python repo/.github/scripts/update_docs_site.py "${args[@]}"
+
+          git -C site config user.name "github-actions[bot]"
+          git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C site add -A
+          if ! git -C site diff --cached --quiet; then
+            git -C site commit -m "Deploy documentation (${DOCS_VERSION})"
+            git -C site push origin gh-pages
+          fi
+          rm -rf site/.git
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
       - name: Deploy documentation
         id: deployment
         uses: actions/deploy-pages@v4
