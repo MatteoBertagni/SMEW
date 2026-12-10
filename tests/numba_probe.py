@@ -240,7 +240,7 @@ def collect_outputs(*, helpers_only=False):
                     RuntimeError, context, smew.ErrorCode.WATER_ALK_RESIDUAL,
                 )
             check_released(
-                lambda: original(**{**inputs, "conc_in": [0.] * 5}),
+                lambda: original(**{**inputs, "K_CEC": [np.nan] * 5}),
                 RuntimeError, "Residual evaluation failed",
                 smew.ErrorCode.CHEMISTRY_RESIDUAL,
             )

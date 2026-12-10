@@ -70,7 +70,7 @@ def test_native_load_failure_uses_scipy(error_type, module):
 
         fallback = [w for w in caught if "Falling back to Python/SciPy fsolve" in str(w.message)]
         assert not fallback, caught
-        assert solved == {"cec_calcium_equation", "water_alk_equations", "biogeochem_equations",
+        assert solved == {"cec_calcium_equation", "water_alk_equations", "biogeochem_reduced_equations",
                           "total_to_cec_equations", "f_cec_alk_to_conc_equation"}, solved
         assert not config.DISABLE_JIT
         assert not hasattr(smew.biogeochem_balance_numba, "py_func")

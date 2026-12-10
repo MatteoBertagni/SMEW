@@ -70,10 +70,15 @@ def native_extensions():
     source = (PACKAGE_ROOT / "equations.py").read_text(encoding="utf-8")
     # SciPy's vector wrappers pass NumPy arrays; the native residuals instead
     # receive C pointers. Keep the scientific functions verbatim in both builds.
-    python_only = {"biogeochem_equations", "total_to_cec_equations"}
+    python_only = {
+        "biogeochem_equations",
+        "biogeochem_reduced_equations",
+        "total_to_cec_equations",
+    }
     lines = source.splitlines(keepends=True)
     for node in ast.parse(source).body:
-        if isinstance(node, ast.ImportFrom) and node.module == "numba":
+        # equations.pxd cimports libc exp in place of numpy.exp.
+        if isinstance(node, ast.ImportFrom) and node.module in {"numba", "numpy"}:
             for line in range(node.lineno - 1, node.end_lineno):
                 lines[line] = "\n"
         if isinstance(node, ast.FunctionDef):

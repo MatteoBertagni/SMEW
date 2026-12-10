@@ -10,12 +10,90 @@ import numpy as np
 import smew
 from smew.ic import _f_CEC_Alk_to_conc
 from smew._utils import _solve_system, _solver_work_size, _solver_njit
-from smew.equations import BIOGEOCHEM_N_UNKNOWNS
+from smew.equations import (
+    BIOGEOCHEM_N_UNKNOWNS,
+    BIOGEOCHEM_REDUCED_N_UNKNOWNS,
+    biogeochem_reduced_to_full,
+    biogeochem_residual,
+)
 from smew.errors import (
     ErrorCode, _float_text, _series_diagnostic, _solver_error, raise_for_error,
 )
-from smew._utils import WATER_ALK_SYSTEM, BIOGEOCHEM_SYSTEM
+from smew._utils import (
+    WATER_ALK_SYSTEM,
+    BIOGEOCHEM_SYSTEM,
+    BIOGEOCHEM_REDUCED_SYSTEM,
+)
 from smew.weathering import _wetness_SA
+
+
+@_solver_njit
+def _solve_biogeochem(use_reduced, state, parameters, residual,
+                      reduced_state, reduced_residual, work, xtol):
+    """Solve soil chemistry in place into the 16-variable ``state`` and ``residual``.
+
+    When ``use_reduced`` is True, projects the 16-variable initial guess into the
+    2-unknown log-space system ``[ln(H), ln(r)]`` with ``r = sqrt(f_Ca / Ca)``,
+    solves via ``BIOGEOCHEM_REDUCED_SYSTEM`` in the caller-owned 2-element
+    ``reduced_state``/``reduced_residual`` scratch buffers, then expands the
+    result back into ``state[0..15]`` and the full 16-equation ``residual[0..15]``.
+    The expansion also runs on failure, so ``state`` and ``residual`` always
+    describe the last trial point in the 16-variable form used by diagnostics.
+    The reduced buffers are unused when ``use_reduced`` is False.
+    """
+    if not use_reduced:
+        return _solve_system(BIOGEOCHEM_SYSTEM, state, parameters, residual, work, xtol)
+
+    # State indices follow biogeochem_residual: state[2]=H, state[7]=Ca, state[15]=f_Ca.
+    # Reject non-positive/non-finite H before log() so callers receive the standard -1
+    # residual-failure status without emitting NumPy log warnings. state keeps the
+    # offending H for the diagnostic; no residual was evaluated, so report NaN.
+    if state[2] <= 0.0 or not np.isfinite(state[2]):
+        residual[:] = np.nan
+        return -1
+
+    # Solve in ln(r) = 0.5 * ln(f_Ca / Ca) for positivity and conditioning; if the
+    # explicit Ca0 guess overshot <= 0, fall back to r = 1 (ln r = 0), from which
+    # the monotone 2D system still converges reliably.
+    r_log = (
+        0.5 * np.log(state[15] / state[7])
+        if state[7] > 0.0 and state[15] > 0.0 and np.isfinite(state[7]) and np.isfinite(state[15])
+        else 0.0
+    )
+
+    reduced_state[0] = np.log(state[2])
+    reduced_state[1] = r_log
+
+    status = _solve_system(
+        BIOGEOCHEM_REDUCED_SYSTEM, reduced_state, parameters, reduced_residual, work, xtol,
+    )
+
+    # Expand [ln(H), ln(r)] into all 16 species, on success and failure alike.
+    state[:] = biogeochem_reduced_to_full(
+        reduced_state,
+        parameters[0], parameters[1], parameters[2], parameters[3], parameters[4],
+        parameters[5], parameters[6], parameters[7], parameters[8], parameters[9],
+        parameters[10], parameters[11], parameters[12], parameters[13], parameters[14],
+        parameters[15], parameters[16], parameters[17], parameters[18], parameters[19],
+        parameters[20], parameters[21], parameters[22], parameters[23], parameters[24],
+    )
+
+    # Evaluate the full 16-equation residual once so errors[:, i], the caller's
+    # retry threshold and failure diagnostics have the same meaning as the 16D solver.
+    biogeochem_residual(
+        state,
+        parameters[0], parameters[1], parameters[2], parameters[3], parameters[4],
+        parameters[5], parameters[6], parameters[7], parameters[8], parameters[9],
+        parameters[10], parameters[11], parameters[12], parameters[13], parameters[14],
+        parameters[15], parameters[16], parameters[17], parameters[18], parameters[19],
+        parameters[20], parameters[21], parameters[22], parameters[23], parameters[24],
+        residual,
+    )
+    if status <= 0:
+        return status
+    if not (np.isfinite(state).all() and np.isfinite(residual).all()):
+        return -1
+    return status
 
 
 def biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D, temp_soil, pH_in, conc_in, f_CEC_in, K_CEC, CEC_tot, Si_in, CaCO3_in, MgCO3_in, M_rock_in, t_app, mineral, rock_f_in, d_in, psd_perc_in, SSA_in, diss_f, dt, conv_Al, conv_mol, keyword_add,
@@ -24,8 +102,16 @@ def biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D, 
                        pore_pdf_in=None,
                        rho_rock_in=None,
                        mixalf_in=1.0,
+                       use_reduced_solver=True,
                       ):
-    """Normalize inputs and run the model, using SciPy if native solves are unavailable."""
+    """Normalize inputs and run the model, using SciPy if native solves are unavailable.
+
+    ``use_reduced_solver`` (default True) solves the soil chemistry at each step as
+    a 2-unknown system in ``[ln(H), ln(sqrt(f_Ca / Ca))]``; the other 14 species
+    follow in closed form. It is algebraically equivalent to the 16-unknown
+    system, keeps all concentrations positive, and is faster. Pass False to use
+    the original 16-unknown solve, for example to compare against older results.
+    """
     f_CEC_in = np.asarray(f_CEC_in, dtype=np.float64)
     if f_CEC_in.shape != (6,):
         raise ValueError(
@@ -73,6 +159,9 @@ def biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D, 
         "rho_rock_in": rho_rock_in,
         "mixalf_in": mixalf_in,
     }
+    # Omit the default flag so biogeochem_balance and biogeochem_balance_numba share one Numba signature.
+    if not use_reduced_solver:
+        arguments["use_reduced_solver"] = False
     # Standardise array inputs as contiguous float64 arrays, using empty arrays for None.
     # Convert inputs to C-contiguous float64 arrays so Numba can pass raw memory
     # pointers (const double*) directly to Cython/cminpack without layout conversion.
@@ -102,6 +191,7 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
                        pore_pdf_in,
                        rho_rock_in=None,
                        mixalf_in=1.0,
+                       use_reduced_solver=True,
                       ):
     """Return (result pairs or None, error_code, error_message), including from another @njit.
 
@@ -109,7 +199,9 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
     1D contiguous float64 arrays; mineral is a tuple of names. Supply keyword_ssa
     and both pore arrays explicitly, using empty arrays for missing pores.
     Numerical failures return a code and message; propagate them normally and
-    do not use partial results.
+    do not use partial results. ``use_reduced_solver`` selects the 2-unknown
+    (True, default) or 16-unknown (False) chemistry solve; see
+    :func:`biogeochem_balance`.
     """
     if keyword_ssa == "nonlinear" and (pore_d_in.size == 0 or pore_pdf_in.size == 0):
         return None, ErrorCode.BIOGEOCHEM_MISSING_PORES.value, (
@@ -121,6 +213,10 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
     solver_residual = np.empty(solver_state.size)
     solver_work = np.empty(_solver_work_size(solver_state.size))
     solver_parameters = np.empty(25)
+    # Separate 2-unknown buffers for the reduced chemistry solve, so a failed solve
+    # never leaves log-space values in solver_state or solver_residual.
+    reduced_state = np.empty(BIOGEOCHEM_REDUCED_N_UNKNOWNS)
+    reduced_residual = np.empty(BIOGEOCHEM_REDUCED_N_UNKNOWNS)
     # Scalar solves use views of the same buffers, without further allocation.
     scalar_residual = solver_residual[:1]
     scalar_guess = solver_state[:1]
@@ -613,7 +709,8 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
                 Mg_tot[i], Ca_tot[i], Na_tot[i], K_tot[i], K_Ca_Al,
                 K_Ca_Mg, K_Ca_Na, K_Ca_K, K_Ca_H,
             )
-            status = _solve_system(BIOGEOCHEM_SYSTEM, solver_state, solver_parameters, solver_residual, solver_work, 1e-12)
+            status = _solve_biogeochem(use_reduced_solver, solver_state, solver_parameters, solver_residual,
+                                       reduced_state, reduced_residual, solver_work, 1e-12)
             if status <= 0:
                 return _solver_error(
                     status, solver_residual, ErrorCode.CHEMISTRY_RESIDUAL, ErrorCode.CHEMISTRY_SOLVER_INPUT,
@@ -637,7 +734,8 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
                     Alk0, CO2_w0, H0_2, R_alk0, Al_w0, Al0, Mg0, Ca0, Na0, K0,
                     f_Al[i-1], f_Mg[i-1], f_Na[i-1], f_K[i-1], f_H[i-1], f_Ca[i-1],
                 )
-                status = _solve_system(BIOGEOCHEM_SYSTEM, solver_state, solver_parameters, solver_residual, solver_work, 1e-14)
+                status = _solve_biogeochem(use_reduced_solver, solver_state, solver_parameters, solver_residual,
+                                           reduced_state, reduced_residual, solver_work, 1e-14)
                 if status <= 0:
                     return _solver_error(
                         status, solver_residual, ErrorCode.CHEMISTRY_RETRY_RESIDUAL, ErrorCode.CHEMISTRY_RETRY_SOLVER_INPUT,

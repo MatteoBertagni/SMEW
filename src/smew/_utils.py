@@ -12,8 +12,8 @@ from scipy.optimize import fsolve
 from numba import config, njit
 from numba.extending import overload
 from smew.equations import (
-    water_alk_equations, biogeochem_equations, cec_calcium_equation,
-    f_cec_alk_to_conc_equation, total_to_cec_equations,
+    water_alk_equations, biogeochem_equations, biogeochem_reduced_equations,
+    cec_calcium_equation, f_cec_alk_to_conc_equation, total_to_cec_equations,
 )
 
 
@@ -24,6 +24,7 @@ BIOGEOCHEM_SYSTEM = 2
 CEC_CALCIUM_SYSTEM = 3
 F_CEC_ALK_TO_CONC_SYSTEM = 4
 TOTAL_TO_CEC_SYSTEM = 5
+BIOGEOCHEM_REDUCED_SYSTEM = 6
 
 _CACHE_ENABLED = os.environ.get("SMEW_NUMBA_CACHE", "1") != "0"
 _cache_fallback_warned = False
@@ -105,6 +106,8 @@ def _solve_system(system, state, parameters, residual, work, xtol):
         equations = f_cec_alk_to_conc_equation
     elif system == TOTAL_TO_CEC_SYSTEM:
         equations = total_to_cec_equations
+    elif system == BIOGEOCHEM_REDUCED_SYSTEM:
+        equations = biogeochem_reduced_equations
     else:
         raise ValueError("Unknown equation system")
     solution, _, status, _ = fsolve(
