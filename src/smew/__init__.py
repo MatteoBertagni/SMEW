@@ -6,6 +6,13 @@ from smew.biogeochem import (
     biogeochem_balance_numba,
 )
 
+from smew.co2 import (
+    co2_accounting,
+    co2_accounting_numba,
+    co2_accounting_from_biogeochem,
+    co2_sequestration,
+)
+
 from smew.errors import (
     ErrorCode, SMEWError, raise_for_error,
 )
@@ -91,6 +98,10 @@ __all__ = [
     "biogeochem_balance",
     "biogeochem_balance_numba",
     "biogeochem_balance2psd",
+    "co2_accounting",
+    "co2_accounting_numba",
+    "co2_accounting_from_biogeochem",
+    "co2_sequestration",
     "ErrorCode",
     "SMEWError",
     "raise_for_error",

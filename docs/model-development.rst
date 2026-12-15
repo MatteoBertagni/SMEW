@@ -8,5 +8,6 @@ update the documentation, and publish releases.
    :maxdepth: 1
 
    solver
+   reduced-system
    contributing
    releasing

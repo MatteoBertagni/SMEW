@@ -42,6 +42,8 @@ class ErrorCode(IntEnum):
     VEGETATION_STAGE = 5003
     VEGETATION_STAGE_ORDER = 5004
     VEGETATION_GROWTH = 5005
+    # CO2 accounting: 6000-6999.
+    CO2_INVALID_INPUT = 6001
 
 
 @register_jitable

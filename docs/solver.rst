@@ -21,7 +21,9 @@ relationship. In the code, ``p`` holds the trial unknowns :math:`x`, and
 
 Python mode uses SciPy's ``fsolve``; compiled mode uses cminpack's ``hybrd``.
 Both use a modified Powell hybrid method, estimate derivatives numerically,
-and share the equations in ``equations.py``.
+and share the equations in ``equations.py``. By default, ``biogeochem_balance``
+solves an algebraically equivalent 2-unknown reduction of the 16-equation
+equilibrium system; see :doc:`reduced-system` for the derivation.
 
 Convergence and accuracy
 -------------------------
@@ -40,20 +42,30 @@ and sensitivity to the timestep ``dt``.
    model's scaled units, so rescaling an equation changes this check.
    These tolerances do not set the time resolution.
 
-Trial concentrations are not constrained to be positive, so an intermediate
-estimate can make an equation undefined. See :doc:`errors` for troubleshooting.
+In the unreduced solvers (``use_reduced_solver=False`` and the scalar/IC
+systems), trial concentrations are not constrained to be positive, so an
+intermediate estimate can make an equation undefined. The default reduced
+soil-chemistry solve works in log variables and keeps concentrations positive
+by construction. See :doc:`errors` for troubleshooting.
 
 Find the equation to change
 ---------------------------
 
 Edit the residual functions in ``src/smew/equations.py``. For example, this line
-calculate the 8th residual:
+calculates the 8th residual:
 
 .. literalinclude:: ../src/smew/equations.py
    :language: python
    :start-at:     out[7] = Ca*nZrs1000
    :end-at:     out[7] = Ca*nZrs1000
    :dedent: 4
+
+Because ``biogeochem_balance`` solves the 2-unknown reduction by default and
+only evaluates ``biogeochem_residual`` afterward for diagnostics, editing a
+soil-chemistry equation in ``biogeochem_residual`` alone will not change the
+solve (and will cause a residual mismatch). Either update
+``biogeochem_reduced_to_full`` / ``biogeochem_reduced_residual`` to match, or
+run with ``use_reduced_solver=False``.
 
 Check your change
 ------------------
