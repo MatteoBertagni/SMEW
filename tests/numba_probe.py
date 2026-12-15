@@ -122,6 +122,14 @@ def collect_outputs(*, helpers_only=False):
         record("respiration/" + label, smew.respiration(
             litter, soc, co2, 1., "loam", x*.6, x, 1., .3, x*15., 1., 1., tau,
         ))
+    co2_res = smew.co2_accounting(
+        np.ones((1, 8)), np.array([[1., 2., 0.5, 0.25, 0., 1.]]),
+        x * .01, x * .005, x * 200., x * 150., x * 1000., x * 10., x * 5.,
+        x * .2, x * .1, x * .3, 0.5, 1e6,
+        frozen=np.array([False, False, True, True, False, False, False, False]),
+    )
+    for key, val in co2_res.items():
+        record("co2/" + key, val)
     try:
         smew.respiration(None, 1000., None, 1., "loam", x*.6, x, 1., .3, -x, 1., 1., 1000.)
     except ValueError as exc:
@@ -291,7 +299,7 @@ def collect_outputs(*, helpers_only=False):
         "pore_pdf_ding2016", "pore_pdf_campbell", "veg", "veg_seasonal_numba", "up_act",
         "carb_W", "sil_Omega", "sil_Wr", "psd_evol", "psd_number_from_mass",
         "normalized_cumulative_area", "wet_f_Anand", "wetness_SA", "mov_avg",
-        "f_CEC_to_conc", "f_CEC_and_conc_to_K",
+        "f_CEC_to_conc", "f_CEC_and_conc_to_K", "co2_accounting_numba",
     )] + [vegetation.get_stage_boundaries, vegetation.get_season_boundaries, _respiration]
     if not helpers_only:
         numerical += [_biogeochem_balance, _conc_to_f_CEC, _total_to_f_CEC_and_conc]

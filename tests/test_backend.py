@@ -42,7 +42,7 @@ def mode_outputs(tmp_path_factory):
     "soil", "pores", "mineral", "omega", "_gradient", "CO2_atm", "D_0", "Dw_0",
     "MM", "K_Al", "K_C", "K_GT_CEC", "plant_nutr_f", "carb_weath_const",
     "carb_W", "sil_Wr", "temp", "veg", "season", "boundaries", "up_act",
-    "moisture", "respiration", "mov_avg", "psd_evol", "psd_number_from_mass",
+    "moisture", "respiration", "co2", "mov_avg", "psd_evol", "psd_number_from_mass",
     "normalized_cumulative_area", "wet_f_Anand", "wetness", "f_CEC_to_conc",
     "f_CEC_and_conc_to_K", "conc_to_f_CEC", "total_to_f_CEC_and_conc",
     "water_alk_equations", "biogeochem_equations",

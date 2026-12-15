@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 ### Added
 
@@ -10,6 +10,9 @@
   equivalent to the previous 16-unknown system, keeps every concentration
   positive, and is several times faster. Pass `use_reduced_solver=False` to use
   the 16-unknown solve; both are checked against the same regression references.
+- Native-resolution CO2 sequestration accounting in `smew.co2`
+  (`co2_accounting`, `co2_accounting_numba`, `co2_accounting_from_biogeochem`,
+  and `co2_sequestration`).
 
 ### Changed
 
