@@ -35,6 +35,6 @@ Publish a release
 3. Check the **Build and publish distributions** workflow. It uploads the
    source archive and wheels to PyPI only after every platform passes.
 4. Check the **Documentation** workflow. Publishing a release builds a
-   versioned snapshot (``vX.Y.Z/``), updates ``stable/`` for non-prerelease
-   tags, and updates the version switcher on GitHub Pages. Pushes to ``main``
-   continue to update ``dev/``.
+   versioned snapshot (``vX.Y.Z/``), updates ``stable/``, and updates the
+   version switcher on GitHub Pages (prereleases are checked without
+   deploying). Pushes to ``main`` continue to update ``dev/``.

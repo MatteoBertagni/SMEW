@@ -68,8 +68,6 @@ def update_site(
     html_dir: Path,
     version: str,
     base_url: str,
-    *,
-    prerelease: bool = False,
 ) -> None:
     version = version.strip()
     if not version or "/" in version or "\\" in version or version in {".", "..", "stable"}:
@@ -102,7 +100,7 @@ def update_site(
             "url": f"{base_url}dev/",
         }
     else:
-        promote_stable = not prerelease and (
+        promote_stable = (
             current_preferred is None
             or _version_sort_key(version) >= _version_sort_key(current_preferred)
         )
@@ -148,14 +146,12 @@ def main() -> None:
     parser.add_argument("--html-dir", type=Path, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--base-url", required=True)
-    parser.add_argument("--prerelease", action="store_true")
     args = parser.parse_args()
     update_site(
         args.site_dir,
         args.html_dir,
         args.version,
         args.base_url,
-        prerelease=args.prerelease,
     )
 
 
