@@ -35,6 +35,7 @@ def _run_pair(
     rain_daily=0.01,
     ET0_daily=0.004,
     keyword_wb=1,
+    t_app=0.0,
 ):
     """Run treated and untreated SMEW simulations under identical hydrology."""
     n_t = int(round(duration_days / dt))
@@ -100,7 +101,7 @@ def _run_pair(
         Si_in=0.0,
         CaCO3_in=0.0,
         MgCO3_in=0.0,
-        t_app=0.0,
+        t_app=t_app,
         mineral=list(minerals),
         rock_f_in=list(rock_f_in),
         d_in=list(d_in),
@@ -118,46 +119,22 @@ def _run_pair(
     return tr_bg, untr_bg, s, L, T, n, Zr, dt, conv_mol
 
 
-def _expected_net_atm_drawdown(tr_bg, untr_bg, s, n, Zr, dt, conv_mol):
+def _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol):
     """Exact discrete net atmospheric CO2 drawdown in [g CO2 m-2]."""
     factor = MM_CO2 / conv_mol
-    frozen = tr_bg["frozen"]
-    n_t = frozen.size
-    drawdown = np.zeros(n_t, dtype=np.float64)
-    for i in range(1, n_t):
-        if frozen[i]:
-            d_fs = tr_bg["Fs"][i] - untr_bg["Fs"][i]
-            # Account for any single-step moisture change on freeze onset where
-            # biogeochem_balance holds DIC fixed while recomputing IC_tot with s[i].
-            ds = s[i] - s[i - 1]
-            d_repack = (
-                ds
-                * (
-                    (tr_bg["DIC"][i - 1] - tr_bg["CO2_air"][i - 1])
-                    - (untr_bg["DIC"][i - 1] - untr_bg["CO2_air"][i - 1])
-                )
-                * (n * Zr * 1000.0)
-            )
-            drawdown[i] = drawdown[i - 1] - d_fs * dt + d_repack
-        else:
-            d_fs = tr_bg["Fs"][i - 1] - untr_bg["Fs"][i - 1]
-            d_adv = tr_bg["ADV"][i] - untr_bg["ADV"][i]
-            drawdown[i] = drawdown[i - 1] - d_fs * dt - d_adv
+    d_fs = tr_bg["Fs"] - untr_bg["Fs"]
+    d_adv = tr_bg["ADV"] - untr_bg["ADV"]
+    drawdown = np.zeros_like(d_fs)
+    drawdown[1:] = np.cumsum(-d_fs[:-1] * dt - d_adv[1:])
     return factor * drawdown
 
 
 def _cum_alk_leach_diff(tr_bg, untr_bg, L, dt, conv_mol):
     """Exact discrete cumulative alkalinity leaching difference in [g CO2 m-2]."""
     factor = MM_CO2 / conv_mol
-    frozen = tr_bg["frozen"]
-    n_t = frozen.size
-    cum = np.zeros(n_t, dtype=np.float64)
-    for i in range(1, n_t):
-        if frozen[i]:
-            cum[i] = cum[i - 1]
-        else:
-            d_alk = tr_bg["Alk"][i - 1] - untr_bg["Alk"][i - 1]
-            cum[i] = cum[i - 1] + L[i - 1] * 1000.0 * d_alk * dt
+    d_alk = tr_bg["Alk"] - untr_bg["Alk"]
+    cum = np.zeros_like(d_alk)
+    cum[1:] = np.cumsum(L[:-1] * 1000.0 * d_alk[:-1] * dt)
     return factor * cum
 
 
@@ -189,7 +166,7 @@ def test_exact_carbon_and_alkalinity_conservation(freeze_slice, keyword_wb):
 
     # 1. Exact discrete carbon mass conservation:
     # IC_acc + cum_CO2_eff_L == exact net atmospheric CO2 drawdown.
-    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, s, n, Zr, dt, conv_mol)
+    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol)
     assert seq["cum_CO2_eff"][-1] > 0.0
     np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
 
@@ -207,15 +184,17 @@ def test_exact_carbon_and_alkalinity_conservation(freeze_slice, keyword_wb):
     assert seq["cum_CO2_pot"][-1] > 0.0
     np.testing.assert_allclose(seq["cum_CO2_pot"], alk_sinks, rtol=1e-8, atol=1e-10)
 
-    # Consistent units: d(cum) == rate * dt on unfrozen steps, 0 on frozen steps.
-    active = ~tr_bg["frozen"][1:]
+    # Consistent units: d(cum) == rate * dt unconditionally on every step, and
+    # all reaction/water rates are zero while frozen.
+    frozen = tr_bg["frozen"]
     for rate_key, cum_key in (
         ("CO2_pot", "cum_CO2_pot"),
         ("CO2_leach", "cum_CO2_leach"),
         ("CO2_uptake", "cum_CO2_uptake"),
     ):
-        expected_step = np.where(active, tr[rate_key][:-1] * dt, 0.0)
-        np.testing.assert_allclose(np.diff(tr[cum_key]), expected_step, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(np.diff(tr[cum_key]), tr[rate_key][:-1] * dt, rtol=1e-12, atol=1e-12)
+        if np.any(frozen):
+            np.testing.assert_array_equal(tr[rate_key][frozen], 0.0)
 
     # Additive consistency of cation potentials and uptake splits.
     np.testing.assert_array_equal(
@@ -232,6 +211,44 @@ def test_exact_carbon_and_alkalinity_conservation(freeze_slice, keyword_wb):
         rtol=1e-14,
         atol=1e-15,
     )
+
+
+def test_rock_application_during_freeze():
+    # Rock applied mid-freeze must stay intact while frozen and begin weathering at thaw.
+    tr_bg, untr_bg, _, L, T, _, _, dt, conv_mol = _run_pair(
+        duration_days=10,
+        dt=1.0 / 24.0,
+        M_rock_in=2000.0,
+        freeze_slice=slice(48, 120),
+        t_app=3.0,  # tt_app = 72, inside freeze_slice
+        keyword_wb=1,
+    )
+    tt_app = 72
+    assert np.all(tr_bg["M_rock"][:tt_app] == 0.0)
+    np.testing.assert_allclose(tr_bg["M_rock"][tt_app:121], 2000.0, rtol=1e-14)
+    np.testing.assert_array_equal(tr_bg["EW"][:, :120], 0.0)
+    assert tr_bg["EW"][0, 120] > 0.0
+    assert tr_bg["M_rock"][-1] < 2000.0
+
+    tr = smew.co2_accounting_from_biogeochem(tr_bg, L, T, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    seq = smew.co2_sequestration(tr, untr)
+
+    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol)
+    assert seq["cum_CO2_eff"][-1] > 0.0
+    np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
+
+    factor = MM_CO2 / conv_mol
+    d_alk_tot = factor * (tr_bg["Alk_tot"] - untr_bg["Alk_tot"])
+    d_alk_leach = _cum_alk_leach_diff(tr_bg, untr_bg, L, dt, conv_mol)
+    alk_sinks = (
+        d_alk_tot
+        + 2.0 * seq["cum_CO2_loss_precip"]
+        + seq["cum_CO2_loss_uptake"]
+        + d_alk_leach
+    )
+    assert seq["cum_CO2_pot"][-1] > 0.0
+    np.testing.assert_allclose(seq["cum_CO2_pot"], alk_sinks, rtol=1e-8, atol=1e-10)
 
 
 def test_mgco3_precipitation_in_stocks_and_losses():
@@ -272,8 +289,38 @@ def test_mgco3_precipitation_in_stocks_and_losses():
     assert seq["cum_CO2_loss_precip"][-1] > 0.0
 
     # Carbon conservation holds even with active MgCO3 precipitation.
-    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, s, n, Zr, dt, conv_mol)
+    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol)
     np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
+
+
+def test_single_run_acidic_uptake_nonnegative_and_initial_carbonate_baseline():
+    # Even when Alk < 0 (acidic soil), single-run passive cation uptake stays >= 0,
+    # and cum_CO2_precip starts at 0 when initial carbonates are present.
+    tr_bg, untr_bg, _, L, T, _, _, dt, conv_mol = _run_pair(
+        duration_days=3,
+        dt=1.0 / 24.0,
+        pH_in=4.5,
+        M_rock_in=2000.0,
+        minerals=("forsterite",),
+        rock_f_in=(1.0,),
+        v_init=3000.0,
+        k_v=3000.0,
+        rain_daily=0.008,
+        ET0_daily=0.008,
+    )
+    assert np.any(untr_bg["Alk"] < 0.0)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    assert np.all(untr["CO2_uptake"] >= 0.0)
+    assert np.all(untr["cum_CO2_uptake_passive"] >= 0.0)
+
+    # Synthetic check for cum_CO2_precip starting at 0 when CaCO3[0] + MgCO3[0] > 0.
+    inputs = _synthetic_inputs(n_t=16, n_min=2)
+    res = smew.co2_accounting(**inputs)
+    assert res["cum_CO2_precip"][0] == 0.0
+    factor = MM_CO2 / inputs["conv_mol"]
+    carb = inputs["CaCO3"] + inputs["MgCO3"]
+    np.testing.assert_allclose(res["cum_CO2_precip"], factor * (carb - carb[0]), rtol=1e-14)
+    np.testing.assert_allclose(res["IC_stock"], factor * (inputs["IC_tot"] + carb), rtol=1e-14)
 
 
 def test_passive_transpiration_uptake_without_active_uptake():
@@ -358,7 +405,7 @@ def test_conv_mol_invariance():
         )
 
 
-def _synthetic_inputs(n_t=100, n_min=2, with_frozen=True):
+def _synthetic_inputs(n_t=100, n_min=2):
     rng = np.random.default_rng(42)
     EW = rng.uniform(0.0, 5.0, size=(n_min, n_t))
     min_st = np.array(
@@ -371,25 +418,26 @@ def _synthetic_inputs(n_t=100, n_min=2, with_frozen=True):
     L = rng.uniform(0.0, 0.02, size=n_t)
     T = rng.uniform(0.0, 0.01, size=n_t)
     DIC = rng.uniform(100.0, 500.0, size=n_t)
-    Alk = rng.uniform(50.0, 400.0, size=n_t)
+    Ca = rng.uniform(20.0, 150.0, size=n_t)
+    Mg = rng.uniform(10.0, 100.0, size=n_t)
+    K = rng.uniform(5.0, 50.0, size=n_t)
+    Na = rng.uniform(5.0, 50.0, size=n_t)
     IC_tot = rng.uniform(1e3, 1e4, size=n_t)
-    CaCO3 = rng.uniform(0.0, 200.0, size=n_t)
-    MgCO3 = rng.uniform(0.0, 100.0, size=n_t)
+    CaCO3 = rng.uniform(10.0, 200.0, size=n_t)
+    MgCO3 = rng.uniform(5.0, 100.0, size=n_t)
     UP_Ca = rng.uniform(0.0, 1.0, size=n_t)
     UP_Mg = rng.uniform(0.0, 0.5, size=n_t)
     UP_K = rng.uniform(0.0, 2.0, size=n_t)
-    if with_frozen:
-        frozen = np.zeros(n_t, dtype=np.bool_)
-        frozen[20:35] = True
-    else:
-        frozen = None
     return dict(
         EW=EW,
         min_st=min_st,
         L=L,
         T=T,
         DIC=DIC,
-        Alk=Alk,
+        Ca=Ca,
+        Mg=Mg,
+        K=K,
+        Na=Na,
         IC_tot=IC_tot,
         CaCO3=CaCO3,
         MgCO3=MgCO3,
@@ -398,21 +446,21 @@ def _synthetic_inputs(n_t=100, n_min=2, with_frozen=True):
         UP_K=UP_K,
         dt=1.0 / 24.0,
         conv_mol=1e6,
-        frozen=frozen,
     )
 
 
 def test_python_fallback_matches_compiled():
-    inputs = _synthetic_inputs(n_t=64, n_min=2, with_frozen=True)
+    inputs = _synthetic_inputs(n_t=64, n_min=2)
     compiled = smew.co2_accounting(**inputs)
 
     script = (
         "import numpy as np, smew\n"
         "data = np.load(r'{path}')\n"
         "res = smew.co2_accounting("
-        "data['EW'], data['min_st'], data['L'], data['T'], data['DIC'], data['Alk'], "
+        "data['EW'], data['min_st'], data['L'], data['T'], data['DIC'], "
+        "data['Ca'], data['Mg'], data['K'], data['Na'], "
         "data['IC_tot'], data['CaCO3'], data['MgCO3'], data['UP_Ca'], data['UP_Mg'], "
-        "data['UP_K'], float(data['dt']), float(data['conv_mol']), data['frozen'])\n"
+        "data['UP_K'], float(data['dt']), float(data['conv_mol']))\n"
         "np.savez(r'{out}', **res)\n"
     )
 
@@ -434,7 +482,7 @@ def test_python_fallback_matches_compiled():
 
 
 def test_concurrent_threads_nogil():
-    base = _synthetic_inputs(n_t=200, n_min=2, with_frozen=True)
+    base = _synthetic_inputs(n_t=200, n_min=2)
     expected = smew.co2_accounting(**base)
 
     def worker(scale):
@@ -463,25 +511,31 @@ def test_concurrent_threads_nogil():
         ({"min_st": np.zeros((2, 5))}, "min_st"),
         ({"min_st": np.zeros((1, 6))}, "min_st"),
         ({"L": np.zeros(10)}, "1D input series"),
-        ({"frozen": np.zeros(10, dtype=np.bool_)}, "frozen"),
         ({"EW": np.zeros(100)}, "EW must be 2D"),
         ({"L": np.zeros((2, 50))}, "L must be 1D"),
-        ({"frozen": np.zeros((2, 50), dtype=np.bool_)}, "frozen must be 1D"),
     ],
 )
 def test_invalid_inputs_raise_smew_error(override, match):
-    inputs = {**_synthetic_inputs(n_t=100, n_min=2, with_frozen=True), **override}
+    inputs = {**_synthetic_inputs(n_t=100, n_min=2), **override}
     with pytest.raises(smew.SMEWError, match=match) as caught:
         smew.co2_accounting(**inputs)
     assert caught.value.code == smew.ErrorCode.CO2_INVALID_INPUT
     assert isinstance(caught.value, ValueError)
 
 
+def test_empty_series_raises_smew_error():
+    inputs = _synthetic_inputs(n_t=0, n_min=2)
+    with pytest.raises(smew.SMEWError, match="at least one timestep") as caught:
+        smew.co2_accounting(**inputs)
+    assert caught.value.code == smew.ErrorCode.CO2_INVALID_INPUT
+    assert isinstance(caught.value, ValueError)
+
+
 @njit(nogil=True)
-def _parent_co2(EW, min_st, L, T, DIC, Alk, IC_tot, CaCO3, MgCO3, UP_Ca, UP_Mg, UP_K, dt, conv_mol, frozen):
+def _parent_co2(EW, min_st, L, T, DIC, Ca, Mg, K, Na, IC_tot, CaCO3, MgCO3, UP_Ca, UP_Mg, UP_K, dt, conv_mol):
     owned = L.copy()
     result, code, message = smew.co2_accounting_numba(
-        EW, min_st, owned, T, DIC, Alk, IC_tot, CaCO3, MgCO3, UP_Ca, UP_Mg, UP_K, dt, conv_mol, frozen
+        EW, min_st, owned, T, DIC, Ca, Mg, K, Na, IC_tot, CaCO3, MgCO3, UP_Ca, UP_Mg, UP_K, dt, conv_mol
     )
     if code != smew.ErrorCode.OK:
         return None, code, message
@@ -489,14 +543,17 @@ def _parent_co2(EW, min_st, L, T, DIC, Alk, IC_tot, CaCO3, MgCO3, UP_Ca, UP_Mg, 
 
 
 def test_numba_caller_propagates_error_without_raising():
-    inputs = _synthetic_inputs(n_t=16, n_min=2, with_frozen=True)
+    inputs = _synthetic_inputs(n_t=16, n_min=2)
     result, code, message = _parent_co2(
         inputs["EW"],
         inputs["min_st"],
         inputs["L"],
         inputs["T"],
         inputs["DIC"],
-        inputs["Alk"],
+        inputs["Ca"],
+        inputs["Mg"],
+        inputs["K"],
+        inputs["Na"],
         inputs["IC_tot"],
         inputs["CaCO3"],
         inputs["MgCO3"],
@@ -505,7 +562,6 @@ def test_numba_caller_propagates_error_without_raising():
         inputs["UP_K"],
         -1.0,
         inputs["conv_mol"],
-        inputs["frozen"],
     )
     assert result is None
     assert code == smew.ErrorCode.CO2_INVALID_INPUT
@@ -515,7 +571,7 @@ def test_numba_caller_propagates_error_without_raising():
 @pytest.mark.skipif(config.DISABLE_JIT or not config.NRT_STATS, reason="Requires compiled NRT allocation counters")
 @pytest.mark.parametrize("dt", [-1.0, 1.0 / 24.0])
 def test_compiled_parent_releases_arrays_on_success_and_failure(dt):
-    inputs = _synthetic_inputs(n_t=16, n_min=2, with_frozen=True)
+    inputs = _synthetic_inputs(n_t=16, n_min=2)
 
     def call():
         _, code, message = _parent_co2(
@@ -524,7 +580,10 @@ def test_compiled_parent_releases_arrays_on_success_and_failure(dt):
             inputs["L"],
             inputs["T"],
             inputs["DIC"],
-            inputs["Alk"],
+            inputs["Ca"],
+            inputs["Mg"],
+            inputs["K"],
+            inputs["Na"],
             inputs["IC_tot"],
             inputs["CaCO3"],
             inputs["MgCO3"],
@@ -533,7 +592,6 @@ def test_compiled_parent_releases_arrays_on_success_and_failure(dt):
             inputs["UP_K"],
             dt,
             inputs["conv_mol"],
-            inputs["frozen"],
         )
         smew.raise_for_error(code, message)
 
