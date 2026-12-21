@@ -39,7 +39,7 @@ def mode_outputs(tmp_path_factory):
 
 
 @pytest.mark.parametrize("group", (
-    "soil", "pores", "mineral", "omega", "_gradient", "CO2_atm", "D_0", "Dw_0",
+    "soil", "pores", "mineral", "omega", "CO2_atm", "D_0", "Dw_0",
     "MM", "K_Al", "K_C", "K_GT_CEC", "plant_nutr_f", "carb_weath_const",
     "carb_W", "sil_Wr", "temp", "veg", "season", "boundaries", "up_act",
     "moisture", "respiration", "mov_avg", "psd_evol", "psd_number_from_mass",
@@ -82,10 +82,8 @@ def test_vegetation_growth_and_harvest_timing(mode_outputs):
         assert not outputs["season/3/1"].any()  # Season continues past the final sample.
 
 
-def test_pore_gradient_matches_numpy(mode_outputs):
-    expected = np.gradient([1., 2., 8., 10.], [0., .2, 1., 2.])
+def test_pore_pdfs_are_normalized(mode_outputs):
     for outputs in mode_outputs.values():
-        np.testing.assert_allclose(outputs["_gradient"], expected, rtol=1e-14)
         for name, values in outputs.items():
             if name.startswith("pores/") and name.endswith("/1"):
                 d = outputs[name[:-1] + "0"]

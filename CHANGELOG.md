@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Pore PDFs are now per unit diameter (dF/dd), not per log-diameter. The nonlinear wet surface
+  fraction, and weathering, are much lower.
+- The pore CDF now equals the SMEW saturation θ/n.
+- The nonlinear wet surface fraction uses the rock area with roughness, as in `SA`, and works
+  with a single size class or fully dissolved rock.
+- `biogeochem_balance` keeps `lmax` fixed at the maximum particle diameter at application.
+
+### Changed
+
+- `soil_pore_pdf` uses `'campbell'` by default (was `'ding2016'`), as in the SMEW hydrology.
+- Pore PDFs use the exact derivative of the retention curve.
+- `biogeochem_balance` computes the pore CDF only once.
+- New `rock_rough_const` in `constants.py` for the rock roughness constants a and b.
+
 ## 1.5.0
 
 ### Added

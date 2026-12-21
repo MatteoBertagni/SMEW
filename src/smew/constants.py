@@ -443,6 +443,18 @@ def carb_weath_const(conv_mol: float) -> tuple[float, float, float, float, float
 
 
 @_njit
+def rock_rough_const() -> tuple[float, float]:
+    """
+    Rock surface roughness lamb = a*d**b (Beerling et al., 2020).
+    """
+
+    b = 0.35 # [-]
+    a = (1/(2*1e-10))**b # [1/m^b]
+
+    return a, b
+
+
+@_njit
 def K_GT_CEC(soil: str, conv_mol: float) -> tuple[float, float, float, float, float]:
     """
     CEC constants (Gaines-Thomas).

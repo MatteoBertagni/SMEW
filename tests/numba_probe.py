@@ -55,7 +55,7 @@ def collect_outputs(*, helpers_only=False):
         sys.meta_path.insert(0, BlockNative())
 
     import smew
-    from smew import equations, vegetation, soil_pores
+    from smew import equations, vegetation
     from smew.biogeochem import _biogeochem_balance
     from smew.ic import _conc_to_f_CEC, _total_to_f_CEC_and_conc
     from smew.organic_carbon import _respiration
@@ -88,7 +88,6 @@ def collect_outputs(*, helpers_only=False):
     smew.pore_pdf_campbell("loam", 50)
     for soil in soil_names:
         record("K_GT_CEC/" + soil, smew.K_GT_CEC(soil, 1.))
-    call(soil_pores._gradient, np.array([1., 2., 8., 10.]), np.array([0., .2, 1., 2.]))
     for fn in (smew.D_0, smew.Dw_0, smew.plant_nutr_f):
         call(fn)
     for fn in (smew.CO2_atm, smew.MM, smew.K_Al, smew.carb_weath_const):
