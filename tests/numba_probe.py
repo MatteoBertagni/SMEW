@@ -124,9 +124,10 @@ def collect_outputs(*, helpers_only=False):
         ))
     co2_res = smew.co2_accounting(
         np.ones((1, 8)), np.array([[1., 2., 0.5, 0.25, 0., 1.]]),
-        x * .01, x * .005, x * 200., x * 150., x * 1000., x * 10., x * 5.,
+        x * .01, x * .005, x * 200.,
+        x * 40., x * 30., x * 10., x * 10.,
+        x * 1000., x * 10., x * 5.,
         x * .2, x * .1, x * .3, 0.5, 1e6,
-        frozen=np.array([False, False, True, True, False, False, False, False]),
     )
     for key, val in co2_res.items():
         record("co2/" + key, val)

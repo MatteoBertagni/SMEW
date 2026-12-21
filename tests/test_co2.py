@@ -36,6 +36,11 @@ def _run_pair(
     ET0_daily=0.004,
     keyword_wb=1,
     t_app=0.0,
+    Si_in=0.0,
+    keyword_ssa="linear",
+    pore_d_in=None,
+    pore_pdf_in=None,
+    tau_OC=None,
 ):
     """Run treated and untreated SMEW simulations under identical hydrology."""
     n_t = int(round(duration_days / dt))
@@ -68,10 +73,10 @@ def _run_pair(
         temp_soil=temp_soil if freeze_slice is not None else None,
     )
 
-    CO2_air_in = co2_multiple * smew.CO2_atm(conv_mol)
+    CO2_air_in = None if tau_OC is not None else co2_multiple * smew.CO2_atm(conv_mol)
     SOC_in = 0.02 * rho_soil
     _, r_het, r_aut, D = smew.respiration(
-        1.0, SOC_in, CO2_air_in, 1.0, soil, s, v, k_v, Zr, temp_soil, dt, conv_mol
+        1.0, SOC_in, CO2_air_in, 1.0, soil, s, v, k_v, Zr, temp_soil, dt, conv_mol, tau_OC=tau_OC
     )
 
     f_CEC_arr = np.asarray(f_CEC_in, dtype=np.float64)
@@ -98,7 +103,7 @@ def _run_pair(
         f_CEC_in=f_CEC_arr,
         K_CEC=K_CEC,
         CEC_tot=CEC_tot,
-        Si_in=0.0,
+        Si_in=Si_in,
         CaCO3_in=0.0,
         MgCO3_in=0.0,
         t_app=t_app,
@@ -112,6 +117,9 @@ def _run_pair(
         conv_Al=1.0,
         conv_mol=conv_mol,
         keyword_add=1,
+        keyword_ssa=keyword_ssa,
+        pore_d_in=pore_d_in,
+        pore_pdf_in=pore_pdf_in,
     )
 
     tr_bg = smew.biogeochem_balance(M_rock_in=M_rock_in, **common)
@@ -249,6 +257,85 @@ def test_rock_application_during_freeze():
     )
     assert seq["cum_CO2_pot"][-1] > 0.0
     np.testing.assert_allclose(seq["cum_CO2_pot"], alk_sinks, rtol=1e-8, atol=1e-10)
+
+
+def test_delayed_application_nonlinear_ssa():
+    # Before rock application (i < tt_app), _wetness_SA must not be called on empty PSDs,
+    # wet_f must stay 0, and weathering must begin at i == tt_app.
+    pore_d, pore_pdf = smew.soil_pore_pdf("loam", "ding2016", 50)
+    tr_bg, untr_bg, _, L, T, _, _, dt, conv_mol = _run_pair(
+        duration_days=5,
+        dt=1.0 / 24.0,
+        M_rock_in=2000.0,
+        t_app=2.0,  # tt_app = 48
+        keyword_ssa="nonlinear",
+        pore_d_in=pore_d,
+        pore_pdf_in=pore_pdf,
+    )
+    tt_app = 48
+    np.testing.assert_array_equal(tr_bg["wet_f"][:tt_app], 0.0)
+    assert np.all(tr_bg["wet_f"][tt_app:] > 0.0)
+    np.testing.assert_array_equal(tr_bg["EW"][:, :tt_app], 0.0)
+    assert tr_bg["EW"][0, tt_app] > 0.0
+
+    tr = smew.co2_accounting_from_biogeochem(tr_bg, L, T, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    seq = smew.co2_sequestration(tr, untr)
+    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol)
+    np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
+
+
+def test_frozen_edge_cases_fs_and_omega():
+    # 1. Freeze spanning rock application: Omega must remain continuous across i <= tt_app
+    #    and wet_f must remain 0 before application.
+    tr_bg, _, _, _, _, _, _, _, _ = _run_pair(
+        duration_days=10,
+        dt=1.0 / 24.0,
+        M_rock_in=2000.0,
+        freeze_slice=slice(48, 120),
+        t_app=3.0,  # tt_app = 72, inside freeze_slice
+        Si_in=10.0,
+    )
+    assert tr_bg["Omega"][0, 0] > 0.0
+    assert tr_bg["Omega"][0, 48] > 0.0
+    np.testing.assert_allclose(tr_bg["Omega"][0, 48:121], tr_bg["Omega"][0, 48], rtol=1e-14)
+    np.testing.assert_array_equal(tr_bg["wet_f"][:72], 0.0)
+
+    # 2. Freeze starting at t = 0: Omega[:, 0] must be populated and carried through the freeze.
+    tr_f0, _, _, _, _, _, _, _, _ = _run_pair(
+        duration_days=5,
+        dt=1.0 / 24.0,
+        M_rock_in=2000.0,
+        freeze_slice=slice(0, 48),
+        Si_in=10.0,
+        tau_OC=1000.0,
+    )
+    assert tr_f0["Omega"][0, 0] > 0.0
+    np.testing.assert_allclose(tr_f0["Omega"][0, :49], tr_f0["Omega"][0, 0], rtol=1e-14)
+
+    # 3. Freeze continuing through the final timestep: Fs[-1] must be populated
+    #    and follow the same exponential relaxation as earlier frozen steps.
+    tr_end, untr_end, s, L, T, n, Zr, dt, conv_mol = _run_pair(
+        duration_days=6,
+        dt=1.0 / 24.0,
+        M_rock_in=2000.0,
+        freeze_slice=slice(96, None),
+    )
+    assert tr_end["Fs"][-1] > 0.0
+    air_vol = n * Zr * (1.0 - s[-1]) * 1000.0
+    k_diff = (tr_end["D"][-1] / tr_end["Z_CO2"] * 1000.0) / air_vol
+    co2_air_next = tr_end["CO2_atm"] + (tr_end["CO2_air"][-1] - tr_end["CO2_atm"]) * np.exp(-k_diff * dt)
+    expected_fs_last = air_vol * (tr_end["CO2_air"][-1] - co2_air_next) / dt
+    assert tr_end["Fs"][-1] == pytest.approx(expected_fs_last, rel=1e-14)
+    assert tr_end["Fs"][-1] / tr_end["Fs"][-2] == pytest.approx(
+        tr_end["Fs"][-2] / tr_end["Fs"][-3], rel=1e-12
+    )
+
+    tr = smew.co2_accounting_from_biogeochem(tr_end, L, T, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_end, L, T, dt, conv_mol)
+    seq = smew.co2_sequestration(tr, untr)
+    expected_drawdown = _expected_net_atm_drawdown(tr_end, untr_end, dt, conv_mol)
+    np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
 
 
 def test_mgco3_precipitation_in_stocks_and_losses():
