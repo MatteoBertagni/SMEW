@@ -19,12 +19,8 @@ from smew.equations import (
 from smew.errors import (
     ErrorCode, _float_text, _series_diagnostic, _solver_error, raise_for_error,
 )
-from smew._utils import (
-    WATER_ALK_SYSTEM,
-    BIOGEOCHEM_SYSTEM,
-    BIOGEOCHEM_REDUCED_SYSTEM,
-)
-from smew.weathering import _wetness_SA
+from smew._utils import WATER_ALK_SYSTEM, BIOGEOCHEM_SYSTEM, BIOGEOCHEM_REDUCED_SYSTEM
+from smew.weathering import _normalized_cumulative_area, _wetness_SA_classes
 
 
 @_solver_njit
@@ -203,9 +199,9 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
     (True, default) or 16-unknown (False) chemistry solve; see
     :func:`biogeochem_balance`.
     """
-    if keyword_ssa == "nonlinear" and (pore_d_in.size == 0 or pore_pdf_in.size == 0):
+    if keyword_ssa == "nonlinear" and (pore_d_in.size == 0 or pore_pdf_in.size != pore_d_in.size):
         return None, ErrorCode.BIOGEOCHEM_MISSING_PORES.value, (
-            "For keyword_ssa='nonlinear', provide both pore_d_in and pore_pdf_in. "
+            "For keyword_ssa='nonlinear', provide both pore_d_in and pore_pdf_in (same length). "
             "They can be estimated with: pore_d_in, pore_pdf_in = smew.soil_pore_pdf(soil)."
         )
     # Pre-allocate scratchpads once outside the time loop to prevent GC overhead.
@@ -388,8 +384,7 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
         rho_rock = rho_rock_in
 
     #rock surface fractality (Beerling 2020)
-    b = 0.35 #[-]
-    a = (1/(2*1e-10))**b #[1/m^b]
+    a, b = smew.rock_rough_const()
 
 #------------------------------------------------------------------------------
     # RAINWATER
@@ -568,14 +563,21 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
         SSA[:,tt_app] = 6/(d[:,tt_app]*rho_rock)*lamb[:,tt_app] # [m2/g]
         SA[tt_app] = np.sum(SSA[:,tt_app]*psd[:,tt_app]*delta_d[:,tt_app]) #[m2]
 
+        #pore CDF (constant in time)
+        pore_cdf = pore_pdf_in
+        if keyword_ssa == 'nonlinear':
+            pore_d_in, pore_cdf, weathering_error, weathering_message = _normalized_cumulative_area(pore_d_in, pore_pdf_in)
+            if weathering_error != ErrorCode.OK:
+                return None, weathering_error, weathering_message
+
         #wet surface area fraction (only needed at step 0; later steps evaluate in Phase 2)
         if tt_app == 0:
             if frozen[0]:
                 wet_f[0] = 0.0
             else:
-                wet_f[0], weathering_error, weathering_message = _wetness_SA(
-                    s[0], keyword_ssa, pore_d_in, pore_pdf_in, d[:,0],
-                    psd_rock_num[:,0], mixalf_in, d[-1,0],
+                wet_f[0], weathering_error, weathering_message = _wetness_SA_classes(
+                    s[0], keyword_ssa, pore_d_in, pore_cdf, d[:,0],
+                    SSA[:,0]*psd[:,0]*delta_d[:,0], mixalf_in, np.max(d[:,0])
                 )
                 if weathering_error != ErrorCode.OK:
                     return None, weathering_error, weathering_message
@@ -829,9 +831,9 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
 
                 if i >= tt_app:
                     #wetness scaling of the surface area
-                    wet_f[i], weathering_error, weathering_message = _wetness_SA(
-                        s[i], keyword_ssa, pore_d_in, pore_pdf_in, d[:,i],
-                        psd_rock_num[:,i], mixalf_in, d[-1,i],
+                    wet_f[i], weathering_error, weathering_message = _wetness_SA_classes(
+                        s[i], keyword_ssa, pore_d_in, pore_cdf, d[:,i],
+                        SSA[:,i]*psd[:,i]*delta_d[:,i], mixalf_in, np.max(d[:,tt_app]),
                     )
                     if weathering_error != ErrorCode.OK:
                         return None, weathering_error, weathering_message

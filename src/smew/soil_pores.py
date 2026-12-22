@@ -31,6 +31,9 @@ _DING2016_PARAMETERS = tuple(
 
 MPA_TO_CM_H2O = 10197.16213
 
+# Relative width of the end segments in _saturation_pore_pdf
+_END_WIDTH = 1e-6
+
 #------------------------------------------------------------------------------
 
 @_njit
@@ -46,51 +49,64 @@ def _ding2016_parameters(soil):
 
 
 @_njit
-def _gradient(values, coordinates):
-    """NumPy's default 1D gradient on nonuniform coordinates."""
-    if len(values) < 2:
-        raise ValueError("At least two points are required for a pore distribution.")
-    result = np.empty(len(values))
-    result[0] = (values[1] - values[0]) / (coordinates[1] - coordinates[0])
-    result[-1] = (values[-1] - values[-2]) / (coordinates[-1] - coordinates[-2])
-    for i in range(1, len(values) - 1):
-        left = coordinates[i] - coordinates[i - 1]
-        right = coordinates[i + 1] - coordinates[i]
-        result[i] = (
-            -right / (left * (left + right)) * values[i - 1]
-            + (right - left) / (left * right) * values[i]
-            + left / (right * (left + right)) * values[i + 1]
-        )
-    return result
+def _saturation_pore_pdf(pore_d, S, dS):
+    """
+    Pore density whose CDF is the saturation S(d) = theta(d)/n, with dS = dS/dd.
+    Saturation below S[0] and above S[-1] goes in narrow segments at the two ends.
+    """
+    if S[0] >= 1.0:
+        raise ValueError("The retention curve holds more water than the porosity at h_max.")
+
+    # Truncate at saturation
+    k = pore_d.size
+    for i in range(1, pore_d.size):
+        if S[i] >= 1.0:
+            k = i
+            break
+    if k < pore_d.size:
+        d_sat = pore_d[k - 1] + (1.0 - S[k - 1]) * (pore_d[k] - pore_d[k - 1]) / (S[k] - S[k - 1])
+        d_main = np.append(pore_d[:k], d_sat)
+        S_main = np.append(S[:k], 1.0)
+        pdf_main = np.append(dS[:k], np.interp(d_sat, pore_d, dS))
+    else:
+        d_main, S_main, pdf_main = pore_d, S, dS
+
+    # Rescale to the saturation range of the curve
+    pdf_main = pdf_main * (S_main[-1] - S_main[0]) / np.trapezoid(pdf_main, d_main)
+
+    # Water below the smallest pore
+    width = _END_WIDTH * d_main[0]
+    pore_d_out = np.append(d_main[0] - width, d_main)
+    pdf_out = np.append(2.0 * S_main[0] / width - pdf_main[0], pdf_main)
+
+    # Porosity above the largest pore
+    gap = 1.0 - S_main[-1]
+    if gap > 0.0:
+        width = _END_WIDTH * d_main[-1]
+        pore_d_out = np.append(pore_d_out, d_main[-1] + width)
+        pdf_out = np.append(pdf_out, 2.0 * gap / width - pdf_main[-1])
+
+    pdf_out = np.maximum(pdf_out, 0.0)
+    return pore_d_out, pdf_out / np.trapezoid(pdf_out, pore_d_out)
 
 
 @_njit
 def pore_pdf_ding2016(soil, n_points=500, h_min=10.0, h_max=10*MPA_TO_CM_H2O):
-    
+
     """
-    Pore-size distribution from Ding et al. (2016) double-exponential
-    water retention parameters.
-    
-    The water retention curve is mapped to pore diameter with
-    d = 2 * 0.149 / h, where h is in cm H2O and d is returned in m.
-    
-    The density is computed in log-diameter space, dF/dln(d), and then
-    normalized over pore diameter. This gives an effective density [1/m]
-    for constructing the pore CDF used by wet_f_Anand.
-    
-    h_min and h_max are suction limits [cm H2O]. Lower h gives larger pores;
-    higher h gives smaller pores. The default h_max corresponds to SMEW's
-    10 MPa hygroscopic point.
-    
+    Pore-size distribution from the Ding et al. (2016) double-exponential retention curve.
+    Pore diameter is d = 2 * 0.149 / h, with suction h [cm H2O] between h_min and h_max.
+
     Returns
     -------
     pore_d : ndarray
         Pore diameter [m].
     pore_pdf : ndarray
-        Effective pore-size density [1/m].
+        Pore density per unit diameter [1/m].
     """
-    
+
     C, A1, h1, A2, h2 = _ding2016_parameters(soil)
+    n = soil_hydraulic_const(soil)[3]
 
     h = np.logspace(np.log10(h_max), np.log10(h_min), n_points)
 
@@ -98,16 +114,10 @@ def pore_pdf_ding2016(soil, n_points=500, h_min=10.0, h_max=10*MPA_TO_CM_H2O):
 
     pore_d = 2.0 * (0.149 / h) * 1e-2
 
-    F = (theta - theta[0]) / (theta[-1] - theta[0])
-        
-    # Convention as for Anand implementation: distribution per log-diameter interval.
-    pore_pdf = _gradient(F, np.log(pore_d))
-    pore_pdf = np.maximum(pore_pdf, 0.0)
+    # dtheta/dd
+    dtheta = (A1 * np.exp(-h / h1) / h1 + A2 * np.exp(-h / h2) / h2) * h / pore_d
 
-    area = np.trapezoid(pore_pdf, pore_d)
-    pore_pdf = pore_pdf / area
-
-    return pore_d, pore_pdf
+    return _saturation_pore_pdf(pore_d, theta / n, dtheta / n)
  
 #------------------------------------------------------------------------------
 
@@ -115,21 +125,15 @@ def pore_pdf_ding2016(soil, n_points=500, h_min=10.0, h_max=10*MPA_TO_CM_H2O):
 def pore_pdf_campbell(soil, n_points=500, h_max=10*MPA_TO_CM_H2O):
     
     """
-    Campbell-consistent pore-size distribution.
-    
-    The Campbell water retention curve is mapped to pore diameter with
-    d = 2 * 0.149 / h, where h is in cm H2O and d is returned in m.
-    
-    The density is computed in log-diameter space, dF/dln(d), and then
-    normalized over pore diameter. This gives an effective density [1/m]
-    for constructing the pore CDF used by wet_f_Anand.
-    
+    Pore-size distribution from the Campbell retention curve used in SMEW, s = (d/d_max)^(1/b).
+    Pore diameter is d = 2 * 0.149 / h, with suction h [cm H2O] up to h_max.
+
     Returns
     -------
     pore_d : ndarray
         Pore diameter [m].
     pore_pdf : ndarray
-        Effective pore-size density [1/m].
+        Pore density per unit diameter [1/m].
     """
 
     psi_s_log_cm, b, K_s, n = soil_hydraulic_const(soil)
@@ -139,34 +143,24 @@ def pore_pdf_campbell(soil, n_points=500, h_max=10*MPA_TO_CM_H2O):
 
     pore_d = np.logspace(np.log10(pore_d_min), np.log10(pore_d_max), n_points)
 
-    a = 1.0 / b
+    S = (pore_d / pore_d_max) ** (1.0 / b)
+    S[-1] = 1.0
 
-    F = (pore_d**a - pore_d_min**a) / (
-        pore_d_max**a - pore_d_min**a
-    )
-
-    # Same convention as Ding/Anand: distribution per log-diameter interval.
-    pore_pdf = _gradient(F, np.log(pore_d))
-
-    pore_pdf = np.maximum(pore_pdf, 0.0)
-    pore_pdf = pore_pdf / np.trapezoid(pore_pdf, pore_d)
-
-    return pore_d, pore_pdf
+    return _saturation_pore_pdf(pore_d, S, S / (b * pore_d))
 
 #------------------------------------------------------------------------------
 
 @_njit
-def soil_pore_pdf(soil, pore_model="ding2016", n_points=500, h_min=10.0, h_max=10*MPA_TO_CM_H2O):
+def soil_pore_pdf(soil, pore_model="campbell", n_points=500, h_min=10.0, h_max=10*MPA_TO_CM_H2O):
         
     """
     Estimate pore diameter PDF from soil texture.
 
+    pore_model='campbell' (default) uses the SMEW Campbell retention curve.
     pore_model='ding2016' uses Ding et al. (2016) DE parameters.
-    pore_model='campbell' uses the SMEW Campbell/Clapp-Hornberger closure.
 
-    h_min and h_max define the suction range [cm H2O] used to map water retention to pore diameters.
-    Lower h gives larger pores; higher h gives smaller pores, with d = 2 * 0.149 / h.
-    Default h_max corresponds to 10 MPa, SMEW's hygroscopic-point suction
+    h_min (ding2016 only) and h_max are the suction limits [cm H2O].
+    Default h_max is 10 MPa, SMEW's hygroscopic point.
     """
 
     if pore_model == "ding2016":
