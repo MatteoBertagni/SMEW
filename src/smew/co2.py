@@ -41,6 +41,7 @@ def _co2_accounting(
     IC_tot: NDArray[np.float64],
     CaCO3: NDArray[np.float64],
     MgCO3: NDArray[np.float64],
+    R_alk: NDArray[np.float64],
     UP_Ca: NDArray[np.float64],
     UP_Mg: NDArray[np.float64],
     UP_K: NDArray[np.float64],
@@ -87,6 +88,7 @@ def _co2_accounting(
         or IC_tot.shape[0] != n_t
         or CaCO3.shape[0] != n_t
         or MgCO3.shape[0] != n_t
+        or R_alk.shape[0] != n_t
         or UP_Ca.shape[0] != n_t
         or UP_Mg.shape[0] != n_t
         or UP_K.shape[0] != n_t
@@ -113,6 +115,7 @@ def _co2_accounting(
 
     IC_stock = np.empty(n_t, dtype=np.float64)
     cum_CO2_precip = np.empty(n_t, dtype=np.float64)
+    cum_CO2eq_in_CEC = np.empty(n_t, dtype=np.float64)
 
     CO2_leach = np.empty(n_t, dtype=np.float64)
     cum_CO2_leach = np.empty(n_t, dtype=np.float64)
@@ -132,6 +135,7 @@ def _co2_accounting(
     acc_up_pas = 0.0  # Accumulated CO2-equivalent passive plant uptake
 
     carb0 = CaCO3[0] + MgCO3[0]  # initial solid carbonates [mol-conv m-2]
+    r_alk0 = R_alk[0]  # initial CEC base-cation alkalinity reserve [mol_c-conv m-2]
 
     for i in range(n_t):
         # 1. Weathering potential: mineral cation release [mol-conv m-2 d-1] -> CO2 rate [g CO2 m-2 d-1].
@@ -193,6 +197,9 @@ def _co2_accounting(
         acc_up_act += up_act * dt
         acc_up_pas += up_pas * dt
 
+        # 5. CEC base-cation alkalinity reserve [mol_c-conv m-2] -> cumulative net retention [g CO2 m-2].
+        cum_CO2eq_in_CEC[i] = conv_mol_to_g_co2 * (R_alk[i] - r_alk0)
+
     return (
         ("CO2_pot_Ca", CO2_pot_Ca),
         ("CO2_pot_Mg", CO2_pot_Mg),
@@ -206,6 +213,7 @@ def _co2_accounting(
         ("cum_CO2_pot", cum_CO2_pot),
         ("IC_stock", IC_stock),
         ("cum_CO2_precip", cum_CO2_precip),
+        ("cum_CO2eq_in_CEC", cum_CO2eq_in_CEC),
         ("CO2_leach", CO2_leach),
         ("cum_CO2_leach", cum_CO2_leach),
         ("CO2_uptake", CO2_uptake),
@@ -231,6 +239,7 @@ def co2_accounting(
     IC_tot: ArrayLike,
     CaCO3: ArrayLike,
     MgCO3: ArrayLike,
+    R_alk: ArrayLike,
     UP_Ca: ArrayLike,
     UP_Mg: ArrayLike,
     UP_K: ArrayLike,
@@ -251,6 +260,7 @@ def co2_accounting(
     :param IC_tot: Dissolved and gas-phase soil inorganic carbon stock (excluding solid carbonates) [mol-conv m-2].
     :param CaCO3: Solid calcite stock [mol-conv m-2].
     :param MgCO3: Solid magnesite stock [mol-conv m-2].
+    :param R_alk: CEC base-cation alkalinity reserve ``(f_Ca + f_Mg + f_Na + f_K) * CEC_tot`` [mol_c-conv m-2].
     :param UP_Ca: Active plant Ca uptake flux [mol-conv m-2 d-1].
     :param UP_Mg: Active plant Mg uptake flux [mol-conv m-2 d-1].
     :param UP_K: Active plant K uptake flux [mol-conv m-2 d-1].
@@ -264,6 +274,7 @@ def co2_accounting(
           ``cum_CO2_pot``: cumulative potential CO2 [g CO2 m-2].
         - ``IC_stock``: total soil inorganic carbon including solid carbonates (``IC_tot + CaCO3 + MgCO3``) [g CO2 m-2].
         - ``cum_CO2_precip``: cumulative net carbonate precipitation since ``t = 0`` (CaCO3 + MgCO3) [g CO2 m-2].
+        - ``cum_CO2eq_in_CEC``: cumulative net CO2-equivalent base-cation alkalinity retained on the CEC since ``t = 0`` [g CO2 m-2].
         - ``CO2_leach``: DIC leaching rate [g CO2 m-2 d-1]; ``cum_CO2_leach``: cumulative [g CO2 m-2].
         - ``CO2_uptake``: total plant base-cation uptake rate in CO2 equivalents [g CO2 m-2 d-1];
           ``cum_CO2_uptake``, ``cum_CO2_uptake_active``, ``cum_CO2_uptake_passive``:
@@ -295,6 +306,7 @@ def co2_accounting(
         ("IC_tot", IC_tot),
         ("CaCO3", CaCO3),
         ("MgCO3", MgCO3),
+        ("R_alk", R_alk),
         ("UP_Ca", UP_Ca),
         ("UP_Mg", UP_Mg),
         ("UP_K", UP_K),
@@ -321,6 +333,7 @@ def co2_accounting(
         series["IC_tot"],
         series["CaCO3"],
         series["MgCO3"],
+        series["R_alk"],
         series["UP_Ca"],
         series["UP_Mg"],
         series["UP_K"],
@@ -352,6 +365,7 @@ def co2_accounting_from_biogeochem(
         IC_tot=bg_data["IC_tot"],
         CaCO3=bg_data["CaCO3"],
         MgCO3=bg_data["MgCO3"],
+        R_alk=bg_data["R_alk"],
         UP_Ca=bg_data["UP_Ca"],
         UP_Mg=bg_data["UP_Mg"],
         UP_K=bg_data["UP_K"],
@@ -380,6 +394,7 @@ def co2_sequestration(
         - ``cum_CO2_loss_uptake``, ``cum_CO2_loss_uptake_active``, ``cum_CO2_loss_uptake_passive``:
           net cumulative CO2 loss to total, active, and passive plant base-cation uptake [g CO2 m-2].
         - ``cum_CO2_loss_precip``: net cumulative CO2 loss from carbonate precipitation [g CO2 m-2].
+        - ``cum_CO2_loss_CEC``: net cumulative CO2-equivalent alkalinity retained on the CEC [g CO2 m-2].
         - ``CO2_pot_*`` [g CO2 m-2 d-1] and ``cum_CO2_pot_*`` [g CO2 m-2]:
           potential CO2 series carried over from ``treated``.
     """
@@ -396,6 +411,7 @@ def co2_sequestration(
     cum_CO2_loss_uptake_active = treated["cum_CO2_uptake_active"] - untreated["cum_CO2_uptake_active"]  # [g CO2 m-2]
     cum_CO2_loss_uptake_passive = treated["cum_CO2_uptake_passive"] - untreated["cum_CO2_uptake_passive"]  # [g CO2 m-2]
     cum_CO2_loss_precip = treated["cum_CO2_precip"] - untreated["cum_CO2_precip"]  # [g CO2 m-2]
+    cum_CO2_loss_CEC = treated["cum_CO2eq_in_CEC"] - untreated["cum_CO2eq_in_CEC"]  # [g CO2 m-2]
 
     result = {
         "IC_acc": IC_acc,
@@ -407,6 +423,7 @@ def co2_sequestration(
         "cum_CO2_loss_uptake_active": cum_CO2_loss_uptake_active,
         "cum_CO2_loss_uptake_passive": cum_CO2_loss_uptake_passive,
         "cum_CO2_loss_precip": cum_CO2_loss_precip,
+        "cum_CO2_loss_CEC": cum_CO2_loss_CEC,
     }
     # Carry over treated potential CO2 fields (untreated baseline has zero rock).
     for key in _POT_KEYS:

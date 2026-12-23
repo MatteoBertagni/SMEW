@@ -125,7 +125,7 @@ def collect_outputs(*, helpers_only=False):
         np.ones((1, 8)), np.array([[1., 2., 0.5, 0.25, 0., 1.]]),
         x * .01, x * .005, x * 200.,
         x * 40., x * 30., x * 10., x * 10.,
-        x * 1000., x * 10., x * 5.,
+        x * 1000., x * 10., x * 5., x * 500.,
         x * .2, x * .1, x * .3, 0.5, 1e6,
     )
     for key, val in co2_res.items():

@@ -179,12 +179,16 @@ def test_exact_carbon_and_alkalinity_conservation(freeze_slice, keyword_wb):
     np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
 
     # 2. Exact discrete alkalinity mass conservation:
-    # cum_CO2_pot == dAlk_tot + 2*cum_CO2_loss_precip + cum_CO2_loss_uptake + dAlk_leach.
+    # cum_CO2_pot == cum_CO2_loss_CEC + dAlk_aq + 2*cum_CO2_loss_precip + cum_CO2_loss_uptake + dAlk_leach.
     factor = MM_CO2 / conv_mol
     d_alk_tot = factor * (tr_bg["Alk_tot"] - untr_bg["Alk_tot"])
+    d_alk_aq = factor * (tr_bg["Alk"] - untr_bg["Alk"]) * (n * Zr * s * 1000.0)
+    np.testing.assert_allclose(d_alk_tot, seq["cum_CO2_loss_CEC"] + d_alk_aq, rtol=1e-10, atol=1e-12)
+    assert seq["cum_CO2_loss_CEC"][-1] > 0.0
     d_alk_leach = _cum_alk_leach_diff(tr_bg, untr_bg, L, dt, conv_mol)
     alk_sinks = (
-        d_alk_tot
+        seq["cum_CO2_loss_CEC"]
+        + d_alk_aq
         + 2.0 * seq["cum_CO2_loss_precip"]
         + seq["cum_CO2_loss_uptake"]
         + d_alk_leach
@@ -400,13 +404,15 @@ def test_single_run_acidic_uptake_nonnegative_and_initial_carbonate_baseline():
     assert np.all(untr["CO2_uptake"] >= 0.0)
     assert np.all(untr["cum_CO2_uptake_passive"] >= 0.0)
 
-    # Synthetic check for cum_CO2_precip starting at 0 when CaCO3[0] + MgCO3[0] > 0.
+    # Synthetic check for cum_CO2_precip and cum_CO2eq_in_CEC starting at 0 with non-zero initial stocks.
     inputs = _synthetic_inputs(n_t=16, n_min=2)
     res = smew.co2_accounting(**inputs)
     assert res["cum_CO2_precip"][0] == 0.0
+    assert res["cum_CO2eq_in_CEC"][0] == 0.0
     factor = MM_CO2 / inputs["conv_mol"]
     carb = inputs["CaCO3"] + inputs["MgCO3"]
     np.testing.assert_allclose(res["cum_CO2_precip"], factor * (carb - carb[0]), rtol=1e-14)
+    np.testing.assert_allclose(res["cum_CO2eq_in_CEC"], factor * (inputs["R_alk"] - inputs["R_alk"][0]), rtol=1e-14)
     np.testing.assert_allclose(res["IC_stock"], factor * (inputs["IC_tot"] + carb), rtol=1e-14)
 
 
@@ -461,6 +467,7 @@ def test_baseline_zero_difference_and_nan_efficiency():
         "cum_CO2_loss_uptake_active",
         "cum_CO2_loss_uptake_passive",
         "cum_CO2_loss_precip",
+        "cum_CO2_loss_CEC",
         "CO2_pot",
         "cum_CO2_pot",
     ):
@@ -512,6 +519,7 @@ def _synthetic_inputs(n_t=100, n_min=2):
     IC_tot = rng.uniform(1e3, 1e4, size=n_t)
     CaCO3 = rng.uniform(10.0, 200.0, size=n_t)
     MgCO3 = rng.uniform(5.0, 100.0, size=n_t)
+    R_alk = rng.uniform(5e3, 5e4, size=n_t)
     UP_Ca = rng.uniform(0.0, 1.0, size=n_t)
     UP_Mg = rng.uniform(0.0, 0.5, size=n_t)
     UP_K = rng.uniform(0.0, 2.0, size=n_t)
@@ -528,6 +536,7 @@ def _synthetic_inputs(n_t=100, n_min=2):
         IC_tot=IC_tot,
         CaCO3=CaCO3,
         MgCO3=MgCO3,
+        R_alk=R_alk,
         UP_Ca=UP_Ca,
         UP_Mg=UP_Mg,
         UP_K=UP_K,
@@ -546,7 +555,7 @@ def test_python_fallback_matches_compiled():
         "res = smew.co2_accounting("
         "data['EW'], data['min_st'], data['L'], data['T'], data['DIC'], "
         "data['Ca'], data['Mg'], data['K'], data['Na'], "
-        "data['IC_tot'], data['CaCO3'], data['MgCO3'], data['UP_Ca'], data['UP_Mg'], "
+        "data['IC_tot'], data['CaCO3'], data['MgCO3'], data['R_alk'], data['UP_Ca'], data['UP_Mg'], "
         "data['UP_K'], float(data['dt']), float(data['conv_mol']))\n"
         "np.savez(r'{out}', **res)\n"
     )
@@ -598,8 +607,10 @@ def test_concurrent_threads_nogil():
         ({"min_st": np.zeros((2, 5))}, "min_st"),
         ({"min_st": np.zeros((1, 6))}, "min_st"),
         ({"L": np.zeros(10)}, "1D input series"),
+        ({"R_alk": np.zeros(10)}, "1D input series"),
         ({"EW": np.zeros(100)}, "EW must be 2D"),
         ({"L": np.zeros((2, 50))}, "L must be 1D"),
+        ({"R_alk": np.zeros((2, 50))}, "R_alk must be 1D"),
     ],
 )
 def test_invalid_inputs_raise_smew_error(override, match):
@@ -619,10 +630,10 @@ def test_empty_series_raises_smew_error():
 
 
 @njit(nogil=True)
-def _parent_co2(EW, min_st, L, T, DIC, Ca, Mg, K, Na, IC_tot, CaCO3, MgCO3, UP_Ca, UP_Mg, UP_K, dt, conv_mol):
+def _parent_co2(EW, min_st, L, T, DIC, Ca, Mg, K, Na, IC_tot, CaCO3, MgCO3, R_alk, UP_Ca, UP_Mg, UP_K, dt, conv_mol):
     owned = L.copy()
     result, code, message = smew.co2_accounting_numba(
-        EW, min_st, owned, T, DIC, Ca, Mg, K, Na, IC_tot, CaCO3, MgCO3, UP_Ca, UP_Mg, UP_K, dt, conv_mol
+        EW, min_st, owned, T, DIC, Ca, Mg, K, Na, IC_tot, CaCO3, MgCO3, R_alk, UP_Ca, UP_Mg, UP_K, dt, conv_mol
     )
     if code != smew.ErrorCode.OK:
         return None, code, message
@@ -644,6 +655,7 @@ def test_numba_caller_propagates_error_without_raising():
         inputs["IC_tot"],
         inputs["CaCO3"],
         inputs["MgCO3"],
+        inputs["R_alk"],
         inputs["UP_Ca"],
         inputs["UP_Mg"],
         inputs["UP_K"],
@@ -674,6 +686,7 @@ def test_compiled_parent_releases_arrays_on_success_and_failure(dt):
             inputs["IC_tot"],
             inputs["CaCO3"],
             inputs["MgCO3"],
+            inputs["R_alk"],
             inputs["UP_Ca"],
             inputs["UP_Mg"],
             inputs["UP_K"],
