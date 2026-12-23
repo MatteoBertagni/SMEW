@@ -127,13 +127,18 @@ def _run_pair(
     return tr_bg, untr_bg, s, L, T, n, Zr, dt, conv_mol
 
 
-def _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol):
-    """Exact discrete net atmospheric CO2 drawdown in [g CO2 m-2]."""
+def _expected_net_atm_drawdown(tr_bg, untr_bg, L, dt, conv_mol):
+    """Exact discrete net atmospheric CO2 drawdown in [g CO2 m-2].
+
+    Accounts for soil-to-atmosphere diffusion (Fs), moisture-driven gas advection (ADV),
+    and downstream degassing of leached aqueous CO2_w.
+    """
     factor = MM_CO2 / conv_mol
     d_fs = tr_bg["Fs"] - untr_bg["Fs"]
     d_adv = tr_bg["ADV"] - untr_bg["ADV"]
+    d_co2_w = tr_bg["CO2_w"] - untr_bg["CO2_w"]
     drawdown = np.zeros_like(d_fs)
-    drawdown[1:] = np.cumsum(-d_fs[:-1] * dt - d_adv[1:])
+    drawdown[1:] = np.cumsum(-d_fs[:-1] * dt - d_adv[1:] - L[:-1] * 1000.0 * d_co2_w[:-1] * dt)
     return factor * drawdown
 
 
@@ -168,21 +173,34 @@ def test_exact_carbon_and_alkalinity_conservation(freeze_slice, keyword_wb):
         k_v=3000.0,
         keyword_wb=keyword_wb,
     )
-    tr = smew.co2_accounting_from_biogeochem(tr_bg, L, T, dt, conv_mol)
-    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    tr = smew.co2_accounting_from_biogeochem(tr_bg, s, L, T, n, Zr, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, s, L, T, n, Zr, dt, conv_mol)
     seq = smew.co2_sequestration(tr, untr)
 
     # 1. Exact discrete carbon mass conservation:
-    # IC_acc + cum_CO2_eff_L == exact net atmospheric CO2 drawdown.
-    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol)
+    # IC_acc + cum_CO2_eff_L == exact net atmospheric CO2 drawdown (including downstream CO2_w degassing).
+    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, L, dt, conv_mol)
     assert seq["cum_CO2_eff"][-1] > 0.0
     np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
 
-    # 2. Exact discrete alkalinity mass conservation:
-    # cum_CO2_pot == cum_CO2_loss_CEC + dAlk_aq + 2*cum_CO2_loss_precip + cum_CO2_loss_uptake + dAlk_leach.
+    # 2. Exact closed CO2 budget:
+    # cum_CO2_pot == cum_CO2_eff + uptake + precip + CEC + speciation + soil_CO2.
+    budget_total = (
+        seq["cum_CO2_eff"]
+        + seq["cum_CO2_loss_uptake"]
+        + seq["cum_CO2_loss_precip"]
+        + seq["cum_CO2_loss_CEC"]
+        + seq["cum_CO2_loss_speciation"]
+        + seq["cum_CO2_loss_soil_CO2"]
+    )
+    assert seq["cum_CO2_pot"][-1] > 0.0
+    np.testing.assert_allclose(seq["cum_CO2_pot"], budget_total, rtol=1e-8, atol=1e-10)
+
+    # 3. Exact discrete alkalinity mass conservation and direct speciation identity (CO3 - H + OH):
     factor = MM_CO2 / conv_mol
+    v_w = n * Zr * s * 1000.0
     d_alk_tot = factor * (tr_bg["Alk_tot"] - untr_bg["Alk_tot"])
-    d_alk_aq = factor * (tr_bg["Alk"] - untr_bg["Alk"]) * (n * Zr * s * 1000.0)
+    d_alk_aq = factor * (tr_bg["Alk"] - untr_bg["Alk"]) * v_w
     np.testing.assert_allclose(d_alk_tot, seq["cum_CO2_loss_CEC"] + d_alk_aq, rtol=1e-10, atol=1e-12)
     assert seq["cum_CO2_loss_CEC"][-1] > 0.0
     d_alk_leach = _cum_alk_leach_diff(tr_bg, untr_bg, L, dt, conv_mol)
@@ -193,8 +211,32 @@ def test_exact_carbon_and_alkalinity_conservation(freeze_slice, keyword_wb):
         + seq["cum_CO2_loss_uptake"]
         + d_alk_leach
     )
-    assert seq["cum_CO2_pot"][-1] > 0.0
     np.testing.assert_allclose(seq["cum_CO2_pot"], alk_sinks, rtol=1e-8, atol=1e-10)
+
+    # Verify cum_CO2eq_speciation matches explicit (CO3 - H + OH) formula directly.
+    # On frozen intervals (frozen[i - 1]), biogeochem_balance carries forward the frozen
+    # equilibrium state rather than re-solving at temp_soil[i], so OH in Alk[i] uses the
+    # carried-forward k_w from the last solved step.
+    k_w_eff = tr_bg["k_w"].copy()
+    frozen_mask = tr_bg["frozen"]
+    for idx in range(1, len(k_w_eff)):
+        if frozen_mask[idx - 1]:
+            k_w_eff[idx] = k_w_eff[idx - 1]
+    oh_tr = k_w_eff / tr_bg["H"]
+    spec_tr_explicit = tr_bg["CO3"] - tr_bg["H"] + oh_tr
+    spec_st_tr = factor * spec_tr_explicit * v_w
+    spec_l_tr = np.zeros_like(L)
+    spec_l_tr[1:] = np.cumsum(factor * L[:-1] * 1000.0 * spec_tr_explicit[:-1] * dt)
+    np.testing.assert_allclose(
+        tr["cum_CO2eq_speciation"], (spec_st_tr - spec_st_tr[0]) + spec_l_tr, rtol=1e-10, atol=1e-12
+    )
+
+    # Verify cum_CO2_soil_CO2 matches explicit (CO2_w*V_w + CO2_air*V_a) stock change directly.
+    v_a = n * Zr * (1.0 - s) * 1000.0
+    soil_co2_st_tr = factor * (tr_bg["CO2_w"] * v_w + tr_bg["CO2_air"] * v_a)
+    np.testing.assert_allclose(
+        tr["cum_CO2_soil_CO2"], soil_co2_st_tr - soil_co2_st_tr[0], rtol=1e-10, atol=1e-12
+    )
 
     # Consistent units: d(cum) == rate * dt unconditionally on every step, and
     # all reaction/water rates are zero while frozen.
@@ -227,7 +269,7 @@ def test_exact_carbon_and_alkalinity_conservation(freeze_slice, keyword_wb):
 
 def test_rock_application_during_freeze():
     # Rock applied mid-freeze must stay intact while frozen and begin weathering at thaw.
-    tr_bg, untr_bg, _, L, T, _, _, dt, conv_mol = _run_pair(
+    tr_bg, untr_bg, s, L, T, n, Zr, dt, conv_mol = _run_pair(
         duration_days=10,
         dt=1.0 / 24.0,
         M_rock_in=2000.0,
@@ -242,32 +284,31 @@ def test_rock_application_during_freeze():
     assert tr_bg["EW"][0, 120] > 0.0
     assert tr_bg["M_rock"][-1] < 2000.0
 
-    tr = smew.co2_accounting_from_biogeochem(tr_bg, L, T, dt, conv_mol)
-    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    tr = smew.co2_accounting_from_biogeochem(tr_bg, s, L, T, n, Zr, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, s, L, T, n, Zr, dt, conv_mol)
     seq = smew.co2_sequestration(tr, untr)
 
-    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol)
+    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, L, dt, conv_mol)
     assert seq["cum_CO2_eff"][-1] > 0.0
     np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
 
-    factor = MM_CO2 / conv_mol
-    d_alk_tot = factor * (tr_bg["Alk_tot"] - untr_bg["Alk_tot"])
-    d_alk_leach = _cum_alk_leach_diff(tr_bg, untr_bg, L, dt, conv_mol)
-    alk_sinks = (
-        d_alk_tot
-        + 2.0 * seq["cum_CO2_loss_precip"]
+    budget_total = (
+        seq["cum_CO2_eff"]
         + seq["cum_CO2_loss_uptake"]
-        + d_alk_leach
+        + seq["cum_CO2_loss_precip"]
+        + seq["cum_CO2_loss_CEC"]
+        + seq["cum_CO2_loss_speciation"]
+        + seq["cum_CO2_loss_soil_CO2"]
     )
     assert seq["cum_CO2_pot"][-1] > 0.0
-    np.testing.assert_allclose(seq["cum_CO2_pot"], alk_sinks, rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(seq["cum_CO2_pot"], budget_total, rtol=1e-8, atol=1e-10)
 
 
 def test_delayed_application_nonlinear_ssa():
     # Before rock application (i < tt_app), _wetness_SA must not be called on empty PSDs,
     # wet_f must stay 0, and weathering must begin at i == tt_app.
     pore_d, pore_pdf = smew.soil_pore_pdf("loam", "ding2016", 50)
-    tr_bg, untr_bg, _, L, T, _, _, dt, conv_mol = _run_pair(
+    tr_bg, untr_bg, s, L, T, n, Zr, dt, conv_mol = _run_pair(
         duration_days=5,
         dt=1.0 / 24.0,
         M_rock_in=2000.0,
@@ -282,10 +323,10 @@ def test_delayed_application_nonlinear_ssa():
     np.testing.assert_array_equal(tr_bg["EW"][:, :tt_app], 0.0)
     assert tr_bg["EW"][0, tt_app] > 0.0
 
-    tr = smew.co2_accounting_from_biogeochem(tr_bg, L, T, dt, conv_mol)
-    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    tr = smew.co2_accounting_from_biogeochem(tr_bg, s, L, T, n, Zr, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, s, L, T, n, Zr, dt, conv_mol)
     seq = smew.co2_sequestration(tr, untr)
-    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol)
+    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, L, dt, conv_mol)
     np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
 
 
@@ -335,10 +376,10 @@ def test_frozen_edge_cases_fs_and_omega():
         tr_end["Fs"][-2] / tr_end["Fs"][-3], rel=1e-12
     )
 
-    tr = smew.co2_accounting_from_biogeochem(tr_end, L, T, dt, conv_mol)
-    untr = smew.co2_accounting_from_biogeochem(untr_end, L, T, dt, conv_mol)
+    tr = smew.co2_accounting_from_biogeochem(tr_end, s, L, T, n, Zr, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_end, s, L, T, n, Zr, dt, conv_mol)
     seq = smew.co2_sequestration(tr, untr)
-    expected_drawdown = _expected_net_atm_drawdown(tr_end, untr_end, dt, conv_mol)
+    expected_drawdown = _expected_net_atm_drawdown(tr_end, untr_end, L, dt, conv_mol)
     np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
 
 
@@ -362,8 +403,8 @@ def test_mgco3_precipitation_in_stocks_and_losses():
     assert np.max(tr_bg["MgCO3"]) > 0.0
     assert tr_bg["MgCO3"][-1] > untr_bg["MgCO3"][-1]
 
-    tr = smew.co2_accounting_from_biogeochem(tr_bg, L, T, dt, conv_mol)
-    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    tr = smew.co2_accounting_from_biogeochem(tr_bg, s, L, T, n, Zr, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, s, L, T, n, Zr, dt, conv_mol)
     seq = smew.co2_sequestration(tr, untr)
 
     factor = MM_CO2 / conv_mol
@@ -378,16 +419,26 @@ def test_mgco3_precipitation_in_stocks_and_losses():
         rtol=1e-14,
     )
     assert seq["cum_CO2_loss_precip"][-1] > 0.0
+    assert seq["cum_CO2_loss_speciation"][-1] > 0.0
 
-    # Carbon conservation holds even with active MgCO3 precipitation.
-    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, dt, conv_mol)
+    # Carbon conservation and full budget closure hold even with active MgCO3 precipitation.
+    expected_drawdown = _expected_net_atm_drawdown(tr_bg, untr_bg, L, dt, conv_mol)
     np.testing.assert_allclose(seq["cum_CO2_eff"], expected_drawdown, rtol=1e-10, atol=1e-12)
+    budget_total = (
+        seq["cum_CO2_eff"]
+        + seq["cum_CO2_loss_uptake"]
+        + seq["cum_CO2_loss_precip"]
+        + seq["cum_CO2_loss_CEC"]
+        + seq["cum_CO2_loss_speciation"]
+        + seq["cum_CO2_loss_soil_CO2"]
+    )
+    np.testing.assert_allclose(seq["cum_CO2_pot"], budget_total, rtol=1e-8, atol=1e-10)
 
 
-def test_single_run_acidic_uptake_nonnegative_and_initial_carbonate_baseline():
-    # Even when Alk < 0 (acidic soil), single-run passive cation uptake stays >= 0,
-    # and cum_CO2_precip starts at 0 when initial carbonates are present.
-    tr_bg, untr_bg, _, L, T, _, _, dt, conv_mol = _run_pair(
+def test_single_run_acidic_uptake_and_initial_stock_baselines():
+    # When Alk < 0 (acidic soil), single-run passive alkalinity uptake (T * Alk) is negative
+    # (transpiration removes net acidity), while stock-anchored cumulatives start at 0.
+    tr_bg, untr_bg, s, L, T, n, Zr, dt, conv_mol = _run_pair(
         duration_days=3,
         dt=1.0 / 24.0,
         pH_in=4.5,
@@ -400,15 +451,22 @@ def test_single_run_acidic_uptake_nonnegative_and_initial_carbonate_baseline():
         ET0_daily=0.008,
     )
     assert np.any(untr_bg["Alk"] < 0.0)
-    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
-    assert np.all(untr["CO2_uptake"] >= 0.0)
-    assert np.all(untr["cum_CO2_uptake_passive"] >= 0.0)
+    tr = smew.co2_accounting_from_biogeochem(tr_bg, s, L, T, n, Zr, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, s, L, T, n, Zr, dt, conv_mol)
+    seq = smew.co2_sequestration(tr, untr)
+    assert np.any(untr["CO2_uptake"] < 0.0)
+    assert untr["cum_CO2_uptake_passive"][-1] < 0.0
+    assert seq["cum_CO2_loss_uptake_passive"][-1] > 0.0
+    # At acidic pH, proton neutralization produces a positive speciation loss.
+    assert seq["cum_CO2_loss_speciation"][-1] > 0.0
 
-    # Synthetic check for cum_CO2_precip and cum_CO2eq_in_CEC starting at 0 with non-zero initial stocks.
+    # Synthetic check for stock-anchored cumulatives starting at 0 with non-zero initial stocks.
     inputs = _synthetic_inputs(n_t=16, n_min=2)
     res = smew.co2_accounting(**inputs)
     assert res["cum_CO2_precip"][0] == 0.0
     assert res["cum_CO2eq_in_CEC"][0] == 0.0
+    assert res["cum_CO2eq_speciation"][0] == 0.0
+    assert res["cum_CO2_soil_CO2"][0] == 0.0
     factor = MM_CO2 / inputs["conv_mol"]
     carb = inputs["CaCO3"] + inputs["MgCO3"]
     np.testing.assert_allclose(res["cum_CO2_precip"], factor * (carb - carb[0]), rtol=1e-14)
@@ -418,7 +476,7 @@ def test_single_run_acidic_uptake_nonnegative_and_initial_carbonate_baseline():
 
 def test_passive_transpiration_uptake_without_active_uptake():
     # Constant biomass (v_init == k_v) implies delta_v == 0, so UP_Ca == UP_Mg == UP_K == 0.
-    tr_bg, untr_bg, _, L, T, _, _, dt, conv_mol = _run_pair(
+    tr_bg, untr_bg, s, L, T, n, Zr, dt, conv_mol = _run_pair(
         duration_days=10,
         dt=1.0 / 24.0,
         pH_in=5.5,
@@ -435,8 +493,8 @@ def test_passive_transpiration_uptake_without_active_uptake():
     assert np.all(tr_bg["UP_K"] == 0.0)
     assert np.any(T > 0.0)
 
-    tr = smew.co2_accounting_from_biogeochem(tr_bg, L, T, dt, conv_mol)
-    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    tr = smew.co2_accounting_from_biogeochem(tr_bg, s, L, T, n, Zr, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, s, L, T, n, Zr, dt, conv_mol)
     seq = smew.co2_sequestration(tr, untr)
 
     np.testing.assert_array_equal(tr["cum_CO2_uptake_active"], 0.0)
@@ -452,10 +510,10 @@ def test_passive_transpiration_uptake_without_active_uptake():
 
 
 def test_baseline_zero_difference_and_nan_efficiency():
-    _, untr_bg, _, L, T, _, _, dt, conv_mol = _run_pair(
+    _, untr_bg, s, L, T, n, Zr, dt, conv_mol = _run_pair(
         duration_days=5, dt=1.0 / 12.0, M_rock_in=0.0
     )
-    untr = smew.co2_accounting_from_biogeochem(untr_bg, L, T, dt, conv_mol)
+    untr = smew.co2_accounting_from_biogeochem(untr_bg, s, L, T, n, Zr, dt, conv_mol)
     seq = smew.co2_sequestration(untr, untr)
 
     for key in (
@@ -468,6 +526,8 @@ def test_baseline_zero_difference_and_nan_efficiency():
         "cum_CO2_loss_uptake_passive",
         "cum_CO2_loss_precip",
         "cum_CO2_loss_CEC",
+        "cum_CO2_loss_speciation",
+        "cum_CO2_loss_soil_CO2",
         "CO2_pot",
         "cum_CO2_pot",
     ):
@@ -476,22 +536,22 @@ def test_baseline_zero_difference_and_nan_efficiency():
 
 
 def test_conv_mol_invariance():
-    tr_1, untr_1, _, L1, T1, _, _, dt1, _ = _run_pair(
+    tr_1, untr_1, s1, L1, T1, n1, Zr1, dt1, _ = _run_pair(
         duration_days=5, dt=1.0 / 12.0, conv_mol=1.0
     )
-    tr_6, untr_6, _, L6, T6, _, _, dt6, _ = _run_pair(
+    tr_6, untr_6, s6, L6, T6, n6, Zr6, dt6, _ = _run_pair(
         duration_days=5, dt=1.0 / 12.0, conv_mol=1e6
     )
-    acc_1 = smew.co2_accounting_from_biogeochem(tr_1, L1, T1, dt1, 1.0)
-    acc_6 = smew.co2_accounting_from_biogeochem(tr_6, L6, T6, dt6, 1e6)
+    acc_1 = smew.co2_accounting_from_biogeochem(tr_1, s1, L1, T1, n1, Zr1, dt1, 1.0)
+    acc_6 = smew.co2_accounting_from_biogeochem(tr_6, s6, L6, T6, n6, Zr6, dt6, 1e6)
     for key in acc_1:
         np.testing.assert_allclose(acc_1[key], acc_6[key], rtol=1e-10, atol=1e-12, err_msg=key)
 
     seq_1 = smew.co2_sequestration(
-        acc_1, smew.co2_accounting_from_biogeochem(untr_1, L1, T1, dt1, 1.0)
+        acc_1, smew.co2_accounting_from_biogeochem(untr_1, s1, L1, T1, n1, Zr1, dt1, 1.0)
     )
     seq_6 = smew.co2_sequestration(
-        acc_6, smew.co2_accounting_from_biogeochem(untr_6, L6, T6, dt6, 1e6)
+        acc_6, smew.co2_accounting_from_biogeochem(untr_6, s6, L6, T6, n6, Zr6, dt6, 1e6)
     )
     for key in seq_1:
         np.testing.assert_allclose(
@@ -509,13 +569,12 @@ def _synthetic_inputs(n_t=100, n_min=2):
         ][:n_min],
         dtype=np.float64,
     )
+    s = rng.uniform(0.3, 0.8, size=n_t)
     L = rng.uniform(0.0, 0.02, size=n_t)
     T = rng.uniform(0.0, 0.01, size=n_t)
     DIC = rng.uniform(100.0, 500.0, size=n_t)
-    Ca = rng.uniform(20.0, 150.0, size=n_t)
-    Mg = rng.uniform(10.0, 100.0, size=n_t)
-    K = rng.uniform(5.0, 50.0, size=n_t)
-    Na = rng.uniform(5.0, 50.0, size=n_t)
+    CO2_w = rng.uniform(10.0, 80.0, size=n_t)
+    Alk = rng.uniform(-50.0, 500.0, size=n_t)
     IC_tot = rng.uniform(1e3, 1e4, size=n_t)
     CaCO3 = rng.uniform(10.0, 200.0, size=n_t)
     MgCO3 = rng.uniform(5.0, 100.0, size=n_t)
@@ -526,13 +585,12 @@ def _synthetic_inputs(n_t=100, n_min=2):
     return dict(
         EW=EW,
         min_st=min_st,
+        s=s,
         L=L,
         T=T,
         DIC=DIC,
-        Ca=Ca,
-        Mg=Mg,
-        K=K,
-        Na=Na,
+        CO2_w=CO2_w,
+        Alk=Alk,
         IC_tot=IC_tot,
         CaCO3=CaCO3,
         MgCO3=MgCO3,
@@ -540,6 +598,8 @@ def _synthetic_inputs(n_t=100, n_min=2):
         UP_Ca=UP_Ca,
         UP_Mg=UP_Mg,
         UP_K=UP_K,
+        n=0.451,
+        Zr=0.3,
         dt=1.0 / 24.0,
         conv_mol=1e6,
     )
@@ -553,10 +613,11 @@ def test_python_fallback_matches_compiled():
         "import numpy as np, smew\n"
         "data = np.load(r'{path}')\n"
         "res = smew.co2_accounting("
-        "data['EW'], data['min_st'], data['L'], data['T'], data['DIC'], "
-        "data['Ca'], data['Mg'], data['K'], data['Na'], "
-        "data['IC_tot'], data['CaCO3'], data['MgCO3'], data['R_alk'], data['UP_Ca'], data['UP_Mg'], "
-        "data['UP_K'], float(data['dt']), float(data['conv_mol']))\n"
+        "data['EW'], data['min_st'], data['s'], data['L'], data['T'], "
+        "data['DIC'], data['CO2_w'], data['Alk'], "
+        "data['IC_tot'], data['CaCO3'], data['MgCO3'], data['R_alk'], "
+        "data['UP_Ca'], data['UP_Mg'], data['UP_K'], "
+        "float(data['n']), float(data['Zr']), float(data['dt']), float(data['conv_mol']))\n"
         "np.savez(r'{out}', **res)\n"
     )
 
@@ -598,6 +659,12 @@ def test_concurrent_threads_nogil():
 @pytest.mark.parametrize(
     "override,match",
     [
+        ({"n": 0.0}, "n must be"),
+        ({"n": 1.2}, "n must be"),
+        ({"n": np.nan}, "n must be"),
+        ({"Zr": 0.0}, "Zr must be"),
+        ({"Zr": -0.3}, "Zr must be"),
+        ({"Zr": np.inf}, "Zr must be"),
         ({"dt": 0.0}, "dt"),
         ({"dt": -1.0}, "dt"),
         ({"dt": np.nan}, "dt"),
@@ -606,11 +673,15 @@ def test_concurrent_threads_nogil():
         ({"conv_mol": np.inf}, "conv_mol"),
         ({"min_st": np.zeros((2, 5))}, "min_st"),
         ({"min_st": np.zeros((1, 6))}, "min_st"),
+        ({"s": np.zeros(10)}, "1D input series"),
         ({"L": np.zeros(10)}, "1D input series"),
+        ({"Alk": np.zeros(10)}, "1D input series"),
+        ({"CO2_w": np.zeros(10)}, "1D input series"),
         ({"R_alk": np.zeros(10)}, "1D input series"),
         ({"EW": np.zeros(100)}, "EW must be 2D"),
         ({"L": np.zeros((2, 50))}, "L must be 1D"),
         ({"R_alk": np.zeros((2, 50))}, "R_alk must be 1D"),
+        ({"Alk": np.zeros((2, 50))}, "Alk must be 1D"),
     ],
 )
 def test_invalid_inputs_raise_smew_error(override, match):
@@ -630,10 +701,14 @@ def test_empty_series_raises_smew_error():
 
 
 @njit(nogil=True)
-def _parent_co2(EW, min_st, L, T, DIC, Ca, Mg, K, Na, IC_tot, CaCO3, MgCO3, R_alk, UP_Ca, UP_Mg, UP_K, dt, conv_mol):
+def _parent_co2(
+    EW, min_st, s, L, T, DIC, CO2_w, Alk,
+    IC_tot, CaCO3, MgCO3, R_alk, UP_Ca, UP_Mg, UP_K, n, Zr, dt, conv_mol,
+):
     owned = L.copy()
     result, code, message = smew.co2_accounting_numba(
-        EW, min_st, owned, T, DIC, Ca, Mg, K, Na, IC_tot, CaCO3, MgCO3, R_alk, UP_Ca, UP_Mg, UP_K, dt, conv_mol
+        EW, min_st, s, owned, T, DIC, CO2_w, Alk,
+        IC_tot, CaCO3, MgCO3, R_alk, UP_Ca, UP_Mg, UP_K, n, Zr, dt, conv_mol,
     )
     if code != smew.ErrorCode.OK:
         return None, code, message
@@ -645,13 +720,12 @@ def test_numba_caller_propagates_error_without_raising():
     result, code, message = _parent_co2(
         inputs["EW"],
         inputs["min_st"],
+        inputs["s"],
         inputs["L"],
         inputs["T"],
         inputs["DIC"],
-        inputs["Ca"],
-        inputs["Mg"],
-        inputs["K"],
-        inputs["Na"],
+        inputs["CO2_w"],
+        inputs["Alk"],
         inputs["IC_tot"],
         inputs["CaCO3"],
         inputs["MgCO3"],
@@ -659,6 +733,8 @@ def test_numba_caller_propagates_error_without_raising():
         inputs["UP_Ca"],
         inputs["UP_Mg"],
         inputs["UP_K"],
+        inputs["n"],
+        inputs["Zr"],
         -1.0,
         inputs["conv_mol"],
     )
@@ -676,13 +752,12 @@ def test_compiled_parent_releases_arrays_on_success_and_failure(dt):
         _, code, message = _parent_co2(
             inputs["EW"],
             inputs["min_st"],
+            inputs["s"],
             inputs["L"],
             inputs["T"],
             inputs["DIC"],
-            inputs["Ca"],
-            inputs["Mg"],
-            inputs["K"],
-            inputs["Na"],
+            inputs["CO2_w"],
+            inputs["Alk"],
             inputs["IC_tot"],
             inputs["CaCO3"],
             inputs["MgCO3"],
@@ -690,6 +765,8 @@ def test_compiled_parent_releases_arrays_on_success_and_failure(dt):
             inputs["UP_Ca"],
             inputs["UP_Mg"],
             inputs["UP_K"],
+            inputs["n"],
+            inputs["Zr"],
             dt,
             inputs["conv_mol"],
         )
