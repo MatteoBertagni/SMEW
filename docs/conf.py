@@ -22,8 +22,13 @@ else:
 
 project = "SMEW"
 author = "SMEW contributors"
-release = smew.__version__
-version = release
+_docs_version = os.environ.get("SMEW_DOCS_VERSION", "dev").strip() or "dev"
+if _docs_version == "dev":
+    release = smew.__version__ if "dev" in smew.__version__ else f"{smew.__version__}-dev"
+    version = "dev"
+else:
+    release = smew.__version__
+    version = release
 extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.napoleon",
@@ -56,6 +61,13 @@ html_theme_options = {
     "logo": {"alt_text": "SMEW documentation home"},
     "github_url": "https://github.com/MatteoBertagni/SMEW",
     "navbar_align": "left",
+    "navbar_end": ["version-switcher", "theme-switcher", "navbar-icon-links"],
+    "switcher": {
+        "json_url": "https://matteobertagni.github.io/SMEW/switcher.json",
+        "version_match": _docs_version,
+    },
+    "check_switcher": False,
+    "show_version_warning_banner": True,
     "show_nav_level": 1,
     "navigation_depth": 3,
     "show_toc_level": 2,

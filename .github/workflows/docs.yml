@@ -2,8 +2,17 @@ name: Documentation
 
 on:
   push:
+    branches-ignore:
+      - gh-pages
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to backfill/redeploy (e.g. v1.5.0); leave empty to build the current ref"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -11,32 +20,94 @@ permissions:
 jobs:
   docs:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      deploy: ${{ steps.meta.outputs.deploy }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+      - name: Determine documentation version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            echo "version=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+            if [[ "${{ github.repository }}" == "MatteoBertagni/SMEW" && "${{ github.event.release.prerelease }}" != "true" ]]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${INPUT_TAG}" ]]; then
+            echo "version=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+            if [[ "${{ github.repository }}" == "MatteoBertagni/SMEW" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+            if [[ "${{ github.repository }}" == "MatteoBertagni/SMEW" && "${{ github.ref }}" == "refs/heads/main" && "${{ github.event_name }}" != "pull_request" ]]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Enable version switcher on legacy release tags
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        env:
+          SMEW_DOCS_VERSION: ${{ steps.meta.outputs.version }}
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+
+          conf = Path("docs/conf.py")
+          text = conf.read_text(encoding="utf-8")
+          if '"switcher"' not in text and "'switcher'" not in text:
+              version_match = os.environ["SMEW_DOCS_VERSION"]
+              patch = (
+                  "\n\n# Injected by CI backfill for tags predating the version switcher.\n"
+                  'html_theme_options.setdefault("navbar_end", '
+                  '["version-switcher", "theme-switcher", "navbar-icon-links"])\n'
+                  'html_theme_options["switcher"] = {\n'
+                  '    "json_url": "https://matteobertagni.github.io/SMEW/switcher.json",\n'
+                  f'    "version_match": {version_match!r},\n'
+                  "}\n"
+                  'html_theme_options["check_switcher"] = False\n'
+                  'html_theme_options["show_version_warning_banner"] = True\n'
+              )
+              conf.write_text(text + patch, encoding="utf-8")
       - name: Install model and documentation dependencies
         run: python -m pip install -e '.[docs]'
       - name: Build documentation and execute Example.ipynb
-        run: python -m spin docs-check
+        env:
+          SMEW_DOCS_VERSION: ${{ steps.meta.outputs.version }}
+        shell: bash
+        run: |
+          if python -c "import spin" 2>/dev/null && [[ -f .spin/cmds.py ]]; then
+            python -m spin docs-check
+          else
+            python -m sphinx -b html -W --keep-going -E -a -D nb_execution_mode=force docs docs/_build/html
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: documentation
           path: docs/_build/html
           if-no-files-found: error
-      - name: Upload GitHub Pages artifact
-        if: github.repository == 'MatteoBertagni/SMEW' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/_build/html
 
   deploy:
-    if: github.repository == 'MatteoBertagni/SMEW' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: needs.docs.outputs.deploy == 'true'
     needs: docs
     runs-on: ubuntu-latest
     permissions:
+      contents: write
       pages: write
       id-token: write
     environment:
@@ -46,8 +117,51 @@ jobs:
       group: github-pages
       cancel-in-progress: false
     steps:
+      - name: Check out site update script
+        uses: actions/checkout@v4
+        with:
+          path: repo
+          sparse-checkout: .github/scripts
+      - name: Download built documentation
+        uses: actions/download-artifact@v4
+        with:
+          name: documentation
+          path: built-html
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Update versioned documentation tree on gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCS_VERSION: ${{ needs.docs.outputs.version }}
+        run: |
+          git init -b gh-pages site
+          git -C site remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git -C site ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git -C site fetch --depth=1 origin gh-pages
+            git -C site checkout -B gh-pages FETCH_HEAD
+          fi
+
+          python repo/.github/scripts/update_docs_site.py \
+            --site-dir site \
+            --html-dir built-html \
+            --version "${DOCS_VERSION}" \
+            --base-url "https://matteobertagni.github.io/SMEW/"
+
+          git -C site config user.name "github-actions[bot]"
+          git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C site add -A
+          if ! git -C site diff --cached --quiet; then
+            git -C site commit -m "Deploy documentation (${DOCS_VERSION})"
+            git -C site push origin gh-pages
+          fi
+          rm -rf site/.git
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
       - name: Deploy documentation
         id: deployment
         uses: actions/deploy-pages@v4

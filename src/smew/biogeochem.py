@@ -10,12 +10,86 @@ import numpy as np
 import smew
 from smew.ic import _f_CEC_Alk_to_conc
 from smew._utils import _solve_system, _solver_work_size, _solver_njit
-from smew.equations import BIOGEOCHEM_N_UNKNOWNS
+from smew.equations import (
+    BIOGEOCHEM_N_UNKNOWNS,
+    BIOGEOCHEM_REDUCED_N_UNKNOWNS,
+    biogeochem_reduced_to_full,
+    biogeochem_residual,
+)
 from smew.errors import (
     ErrorCode, _float_text, _series_diagnostic, _solver_error, raise_for_error,
 )
-from smew._utils import WATER_ALK_SYSTEM, BIOGEOCHEM_SYSTEM
+from smew._utils import WATER_ALK_SYSTEM, BIOGEOCHEM_SYSTEM, BIOGEOCHEM_REDUCED_SYSTEM
 from smew.weathering import _normalized_cumulative_area, _wetness_SA_classes
+
+
+@_solver_njit
+def _solve_biogeochem(use_reduced, state, parameters, residual,
+                      reduced_state, reduced_residual, work, xtol):
+    """Solve soil chemistry in place into the 16-variable ``state`` and ``residual``.
+
+    When ``use_reduced`` is True, projects the 16-variable initial guess into the
+    2-unknown log-space system ``[ln(H), ln(r)]`` with ``r = sqrt(f_Ca / Ca)``,
+    solves via ``BIOGEOCHEM_REDUCED_SYSTEM`` in the caller-owned 2-element
+    ``reduced_state``/``reduced_residual`` scratch buffers, then expands the
+    result back into ``state[0..15]`` and the full 16-equation ``residual[0..15]``.
+    The expansion also runs on failure, so ``state`` and ``residual`` always
+    describe the last trial point in the 16-variable form used by diagnostics.
+    The reduced buffers are unused when ``use_reduced`` is False.
+    """
+    if not use_reduced:
+        return _solve_system(BIOGEOCHEM_SYSTEM, state, parameters, residual, work, xtol)
+
+    # State indices follow biogeochem_residual: state[2]=H, state[7]=Ca, state[15]=f_Ca.
+    # Reject non-positive/non-finite H before log() so callers receive the standard -1
+    # residual-failure status without emitting NumPy log warnings. state keeps the
+    # offending H for the diagnostic; no residual was evaluated, so report NaN.
+    if state[2] <= 0.0 or not np.isfinite(state[2]):
+        residual[:] = np.nan
+        return -1
+
+    # Solve in ln(r) = 0.5 * ln(f_Ca / Ca) for positivity and conditioning; if the
+    # explicit Ca0 guess overshot <= 0, fall back to r = 1 (ln r = 0), from which
+    # the monotone 2D system still converges reliably.
+    r_log = (
+        0.5 * np.log(state[15] / state[7])
+        if state[7] > 0.0 and state[15] > 0.0 and np.isfinite(state[7]) and np.isfinite(state[15])
+        else 0.0
+    )
+
+    reduced_state[0] = np.log(state[2])
+    reduced_state[1] = r_log
+
+    status = _solve_system(
+        BIOGEOCHEM_REDUCED_SYSTEM, reduced_state, parameters, reduced_residual, work, xtol,
+    )
+
+    # Expand [ln(H), ln(r)] into all 16 species, on success and failure alike.
+    state[:] = biogeochem_reduced_to_full(
+        reduced_state,
+        parameters[0], parameters[1], parameters[2], parameters[3], parameters[4],
+        parameters[5], parameters[6], parameters[7], parameters[8], parameters[9],
+        parameters[10], parameters[11], parameters[12], parameters[13], parameters[14],
+        parameters[15], parameters[16], parameters[17], parameters[18], parameters[19],
+        parameters[20], parameters[21], parameters[22], parameters[23], parameters[24],
+    )
+
+    # Evaluate the full 16-equation residual once so errors[:, i], the caller's
+    # retry threshold and failure diagnostics have the same meaning as the 16D solver.
+    biogeochem_residual(
+        state,
+        parameters[0], parameters[1], parameters[2], parameters[3], parameters[4],
+        parameters[5], parameters[6], parameters[7], parameters[8], parameters[9],
+        parameters[10], parameters[11], parameters[12], parameters[13], parameters[14],
+        parameters[15], parameters[16], parameters[17], parameters[18], parameters[19],
+        parameters[20], parameters[21], parameters[22], parameters[23], parameters[24],
+        residual,
+    )
+    if status <= 0:
+        return status
+    if not (np.isfinite(state).all() and np.isfinite(residual).all()):
+        return -1
+    return status
 
 
 def biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D, temp_soil, pH_in, conc_in, f_CEC_in, K_CEC, CEC_tot, Si_in, CaCO3_in, MgCO3_in, M_rock_in, t_app, mineral, rock_f_in, d_in, psd_perc_in, SSA_in, diss_f, dt, conv_Al, conv_mol, keyword_add,
@@ -24,8 +98,16 @@ def biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D, 
                        pore_pdf_in=None,
                        rho_rock_in=None,
                        mixalf_in=1.0,
+                       use_reduced_solver=True,
                       ):
-    """Normalize inputs and run the model, using SciPy if native solves are unavailable."""
+    """Normalize inputs and run the model, using SciPy if native solves are unavailable.
+
+    ``use_reduced_solver`` (default True) solves the soil chemistry at each step as
+    a 2-unknown system in ``[ln(H), ln(sqrt(f_Ca / Ca))]``; the other 14 species
+    follow in closed form. It is algebraically equivalent to the 16-unknown
+    system, keeps all concentrations positive, and is faster. Pass False to use
+    the original 16-unknown solve, for example to compare against older results.
+    """
     f_CEC_in = np.asarray(f_CEC_in, dtype=np.float64)
     if f_CEC_in.shape != (6,):
         raise ValueError(
@@ -73,6 +155,9 @@ def biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D, 
         "rho_rock_in": rho_rock_in,
         "mixalf_in": mixalf_in,
     }
+    # Omit the default flag so biogeochem_balance and biogeochem_balance_numba share one Numba signature.
+    if not use_reduced_solver:
+        arguments["use_reduced_solver"] = False
     # Standardise array inputs as contiguous float64 arrays, using empty arrays for None.
     # Convert inputs to C-contiguous float64 arrays so Numba can pass raw memory
     # pointers (const double*) directly to Cython/cminpack without layout conversion.
@@ -102,6 +187,7 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
                        pore_pdf_in,
                        rho_rock_in=None,
                        mixalf_in=1.0,
+                       use_reduced_solver=True,
                       ):
     """Return (result pairs or None, error_code, error_message), including from another @njit.
 
@@ -109,7 +195,9 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
     1D contiguous float64 arrays; mineral is a tuple of names. Supply keyword_ssa
     and both pore arrays explicitly, using empty arrays for missing pores.
     Numerical failures return a code and message; propagate them normally and
-    do not use partial results.
+    do not use partial results. ``use_reduced_solver`` selects the 2-unknown
+    (True, default) or 16-unknown (False) chemistry solve; see
+    :func:`biogeochem_balance`.
     """
     if keyword_ssa == "nonlinear" and (pore_d_in.size == 0 or pore_pdf_in.size != pore_d_in.size):
         return None, ErrorCode.BIOGEOCHEM_MISSING_PORES.value, (
@@ -121,6 +209,10 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
     solver_residual = np.empty(solver_state.size)
     solver_work = np.empty(_solver_work_size(solver_state.size))
     solver_parameters = np.empty(25)
+    # Separate 2-unknown buffers for the reduced chemistry solve, so a failed solve
+    # never leaves log-space values in solver_state or solver_residual.
+    reduced_state = np.empty(BIOGEOCHEM_REDUCED_N_UNKNOWNS)
+    reduced_residual = np.empty(BIOGEOCHEM_REDUCED_N_UNKNOWNS)
     # Scalar solves use views of the same buffers, without further allocation.
     scalar_residual = solver_residual[:1]
     scalar_guess = solver_state[:1]
@@ -162,6 +254,7 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
     Si_tot = np.zeros(len(s))
     UP_Si = np.zeros(len(s))
 
+    # TODO: not used, delete?
     root_ex = np.zeros(len(s))
 
     An = np.zeros(len(s))
@@ -193,8 +286,6 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
 
     M_rock = np.zeros(len(s))
     SA = np.zeros(len(s))
-    EW = np.zeros((1, len(s)))
-    min_st = np.zeros((1, 6))
 
     d = np.zeros((1, len(s)))
     delta_d = np.zeros((1, len(s)))
@@ -479,22 +570,25 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
             if weathering_error != ErrorCode.OK:
                 return None, weathering_error, weathering_message
 
-        #wet surface area fraction
-        if frozen[tt_app]:
-            wet_f[tt_app] = 0.0
-        else:
-            wet_f[tt_app], weathering_error, weathering_message = _wetness_SA_classes(
-                s[tt_app], keyword_ssa, pore_d_in, pore_cdf, d[:,tt_app],
-                SSA[:,tt_app]*psd[:,tt_app]*delta_d[:,tt_app], mixalf_in, np.max(d[:,tt_app]),
-            )
-            if weathering_error != ErrorCode.OK:
-                return None, weathering_error, weathering_message
+        #wet surface area fraction (only needed at step 0; later steps evaluate in Phase 2)
+        if tt_app == 0:
+            if frozen[0]:
+                wet_f[0] = 0.0
+            else:
+                wet_f[0], weathering_error, weathering_message = _wetness_SA_classes(
+                    s[0], keyword_ssa, pore_d_in, pore_cdf, d[:,0],
+                    SSA[:,0]*psd[:,0]*delta_d[:,0], mixalf_in, np.max(d[:,0])
+                )
+                if weathering_error != ErrorCode.OK:
+                    return None, weathering_error, weathering_message
+
+        #mineral saturation state [-]
+        for j in range(0, number_min):
+            Omega[j,0] = smew.sil_Omega(mineral[j], Ca[0], Mg[0], K[0], Na[0], Al[0], AlOH4[0], Si[0], H[0], K_sp[j], conv_mol,conv_Al)
 
         #mineral weathering
-        if t_app == 0 and not frozen[0]:
+        if tt_app == 0 and not frozen[0]:
             for j in range(0, number_min):
-                #saturation state [-]
-                Omega[j,0] = smew.sil_Omega(mineral[j], Ca[0], Mg[0], K[0], Na[0], Al[0], AlOH4[0], Si[0], H[0], K_sp[j], conv_mol,conv_Al)
                 #weathering rate [mol-conv/ m2 d]                
                 Wr[j,0] = smew.sil_Wr(mineral[j], Omega[j,0], H[0], k_H_T[j,0], k_w_T[j,0],k_OH_T[j,0], n_H[j], n_OH[j], diss_f,  conv_mol)
                 #weathering flux [mol-conv/d] 
@@ -505,47 +599,44 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
     frozen_state = (pH, H, f_H, Ca_tot, Ca, f_Ca, Mg_tot, Mg, f_Mg, K_tot, K, f_K, Na_tot, Na, f_Na, Si_tot, Si, An_tot, An,
     Alk_tot, Alk, R_alk, CO2_w, HCO3, CO3, DIC, Al_tot, Al_w, Al, AlOH, AlOH2, AlOH3, AlOH4, f_Al, CaCO3, MgCO3, Omega_CaCO3, Omega_MgCO3)
 
+    # TODO: unused after splitting frozen state advance (i-1 -> i) and flux evaluation (i);
+    # kept only for return-dict compatibility — mark for deletion.
     frozen_zero = (UP_Ca, UP_Mg, UP_K, UP_Si, W_CaCO3, W_MgCO3, ADV, root_ex, wet_f)
 
     # declared even if M_rock_in == 0 as returned
-    frozen_rock_state = (d, delta_d, lamb, SSA, psd, psd_rock_num, M_min, rock_f, Omega)
+    frozen_rock_state = (d, delta_d, lamb, SSA, psd, psd_rock_num, M_min, rock_f)
 
-#------------------------------------------------------------------------------
-    #SYSTEM RESOLUTION
+    #------------------------------------------------------------------------------
+    # SYSTEM RESOLUTION
 
     for i in range(1, len(s)):
 
-            # Frozen soil: aqueous chemistry and reactions pause, only gas-phase CO2 diffusion
-            if frozen[i]:
+        # Phase 1: advance state across (i - 1) -> i using left-endpoint frozen[i - 1],
+        # matching moisture_balance and respiration.
+        if frozen[i - 1]:
 
-                for arr in frozen_state:
-                    arr[i] = arr[i - 1]
+            for arr in frozen_state:
+                arr[i] = arr[i - 1]
 
+            # Gas-phase CO2 relaxation toward atmospheric CO2 across (i - 1) -> i
+            # Store the mean outgoing flux in Fs[i - 1] to match the left-endpoint convention.
+            # TODO: handle s == 1.0 (air_vol == 0) if moisture_balance saturation cap is removed
+            air_vol = n * Zr * (1.0 - s[i - 1]) * 1000.0  # [L_air m-2]
+            k_diff = (D[i - 1] / Z_CO2 * 1000.0) / air_vol  # [d-1]
+            CO2_air[i] = CO2_atm + (CO2_air[i - 1] - CO2_atm) * np.exp(-k_diff * dt)
+            Fs[i - 1] = air_vol * (CO2_air[i - 1] - CO2_air[i]) / dt
+            IC_tot[i] = (DIC[i] * s[i] + CO2_air[i] * (1.0 - s[i])) * (n * Zr * 1000.0)
 
-                # Gas-phase CO2 relaxation toward atmospheric CO2
-                air_vol = n * Zr * (1.0 - s[i]) * 1000.0  # [L_air m-2]
-                k_diff = (D[i] / Z_CO2 * 1000.0) / air_vol  # [d-1]
-                CO2_air[i] = CO2_atm + (CO2_air[i - 1] - CO2_atm) * np.exp(-k_diff * dt)
-                Fs[i] = air_vol * (CO2_air[i - 1] - CO2_air[i]) / dt
-                IC_tot[i] = (DIC[i] * s[i] + CO2_air[i] * (1.0 - s[i])) * (n * Zr * 1000.0)
-
-                # stop biological, hydrological, and reaction fluxes
-                for arr in frozen_zero:
-                    arr[i] = 0.0
-
-                if M_rock_in > 0:
-                    if i > tt_app:
-                        M_rock[i] = M_rock[i - 1]
-                        SA[i] = SA[i - 1]
+            if M_rock_in > 0:
+                Omega[:, i] = Omega[:, i - 1]
+                if i > tt_app:
+                    M_rock[i] = M_rock[i - 1]
+                    SA[i] = SA[i - 1]
 
                     for arr in frozen_rock_state:
                         arr[:, i] = arr[:, i - 1]
 
-                    Wr[:, i] = 0.0
-                    EW[:, i] = 0.0
-                    wet_f[i] = 0.0
-
-                continue
+        else:
 
             #CO2 advection due to moisture variation
             if s[i]<s[i-1]:
@@ -619,7 +710,8 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
                 Mg_tot[i], Ca_tot[i], Na_tot[i], K_tot[i], K_Ca_Al,
                 K_Ca_Mg, K_Ca_Na, K_Ca_K, K_Ca_H,
             )
-            status = _solve_system(BIOGEOCHEM_SYSTEM, solver_state, solver_parameters, solver_residual, solver_work, 1e-12)
+            status = _solve_biogeochem(use_reduced_solver, solver_state, solver_parameters, solver_residual,
+                                       reduced_state, reduced_residual, solver_work, 1e-12)
             if status <= 0:
                 return _solver_error(
                     status, solver_residual, ErrorCode.CHEMISTRY_RESIDUAL, ErrorCode.CHEMISTRY_SOLVER_INPUT,
@@ -643,7 +735,8 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
                     Alk0, CO2_w0, H0_2, R_alk0, Al_w0, Al0, Mg0, Ca0, Na0, K0,
                     f_Al[i-1], f_Mg[i-1], f_Na[i-1], f_K[i-1], f_H[i-1], f_Ca[i-1],
                 )
-                status = _solve_system(BIOGEOCHEM_SYSTEM, solver_state, solver_parameters, solver_residual, solver_work, 1e-14)
+                status = _solve_biogeochem(use_reduced_solver, solver_state, solver_parameters, solver_residual,
+                                           reduced_state, reduced_residual, solver_work, 1e-14)
                 if status <= 0:
                     return _solver_error(
                         status, solver_residual, ErrorCode.CHEMISTRY_RETRY_RESIDUAL, ErrorCode.CHEMISTRY_RETRY_SOLVER_INPUT,
@@ -689,55 +782,71 @@ def _biogeochem_balance(n, s, L, T, I, v, k_v, RAI, root_d, Zr, r_het, r_aut, D,
             Si[i] = Si_tot[i]/(n*Zr*s[i]*1000) # [mol-conv/l]
             An[i] = An_tot[i]/(n*Zr*s[i]*1000) # [mol_c-conv/l]
 
-            #CO2 diff flux
-            Fs[i] = D[i]/(Z_CO2)*(CO2_air[i]-CO2_atm)*1000 # [mol/d]
-
             #Carbonate minerals
             CaCO3[i] = CaCO3[i-1] - W_CaCO3[i-1]*dt # [mol-conv]
             MgCO3[i] = MgCO3[i-1] - W_MgCO3[i-1]*dt
 
-            #Carbonate weathering
+            #Carbonate saturation state
             Omega_CaCO3[i] = Ca[i]*CO3[i]/K_CaCO3 # [-]
             Omega_MgCO3[i] = Mg[i]*CO3[i]/K_MgCO3
+
+            #Silicate saturation state
+            if M_rock_in > 0:
+                for j in range(0, number_min):
+                    Omega[j,i] = smew.sil_Omega(mineral[j], Ca[i], Mg[i], K[i], Na[i], Al[i], AlOH4[i], Si[i], H[i], K_sp[j], conv_mol,conv_Al) #[-]
+
+            #Silicate rock mass and PSD evolution (post application only)
+            if M_rock_in > 0 and i > tt_app:
+
+                #mineral fractions in rock
+                M_min[:,i] = M_min[:,i-1]-EW[:,i-1]*MM_min[:]*dt # [g]
+                M_min[:, i] = np.maximum(M_min[:, i], 0)
+                M_rock[i] = np.sum(M_min[:,i]) + M_iner # [g]
+                if M_rock[i]>0:
+                    rock_f[:,i] = M_min[:,i]/M_rock[i] # [-]
+
+                #diameter variation
+                d_shrink = np.sum(rock_f[:,i-1]*Wr[:,i-1]*MM_min[:]/rho_rock)*dt # [m]
+                d[:,i] = d[:,i-1] - 2*d_shrink*lamb[:,i-1] # [m]
+                d[:,i][d[:,i] < 0] = 0
+                delta_d[0,i] = d[0,i]
+                delta_d[1:,i] = d[1:,i] - d[:-1,i] # [m]
+                lamb[:,i], SSA[:,i], psd[:,i], SA[i] = smew.psd_evol(d[:,i], delta_d[:,i], d[:,i-1], delta_d[:,i-1], psd[:,i-1], n_d_cl, a, b, rho_rock)
+                psd_rock_num[:,i] = smew.psd_number_from_mass(psd[:,i], d[:,i], rho_rock)
+
+
+        # Phase 2: evaluate fluxes at step i (for i -> i + 1) using frozen[i].
+        if not frozen[i]:
+            #CO2 diff flux
+            Fs[i] = D[i]/(Z_CO2)*(CO2_air[i]-CO2_atm)*1000 # [mol-conv/d]
+
+            #Carbonate weathering
             W_CaCO3[i], W_MgCO3[i] = smew.carb_W(CaCO3[i], MgCO3[i], Omega_CaCO3[i], Omega_MgCO3[i], s[i], Zr, r_CaCO3,r_MgCO3,tau_CaCO3,tau_MgCO3)
 
             #Silicate weathering
             if M_rock_in > 0:
-
-                #saturation and weathering rate
+                #weathering rate
                 for j in range(0, number_min):
-                    Omega[j,i] = smew.sil_Omega(mineral[j], Ca[i], Mg[i], K[i], Na[i], Al[i], AlOH4[i], Si[i], H[i], K_sp[j], conv_mol,conv_Al) #[-]
-                    Wr[j,i]= smew.sil_Wr(mineral[j], Omega[j,i], H[i], k_H_T[j,i], k_w_T[j,i],k_OH_T[j,i], n_H[j], n_OH[j], diss_f,  conv_mol)
+                    Wr[j,i]= smew.sil_Wr(mineral[j], Omega[j,i], H[i], k_H_T[j,i], k_w_T[j,i],k_OH_T[j,i], n_H[j], n_OH[j], diss_f, conv_mol)
 
-                #post application only
-                if i> tt_app:
+                if i >= tt_app:
+                    #wetness scaling of the surface area
+                    wet_f[i], weathering_error, weathering_message = _wetness_SA_classes(
+                        s[i], keyword_ssa, pore_d_in, pore_cdf, d[:,i],
+                        SSA[:,i]*psd[:,i]*delta_d[:,i], mixalf_in, np.max(d[:,tt_app]),
+                    )
+                    if weathering_error != ErrorCode.OK:
+                        return None, weathering_error, weathering_message
 
-                    #mineral fractions in rock
-                    M_min[:,i] = M_min[:,i-1]-EW[:,i-1]*MM_min[:]*dt # [g]
-                    M_min[:, i] = np.maximum(M_min[:, i], 0)
-                    M_rock[i] = np.sum(M_min[:,i]) + M_iner # [g]
-                    if M_rock[i]>0:
-                        rock_f[:,i] = M_min[:,i]/M_rock[i] # [-]
+                    #weathering fluxes
+                    EW[:,i] = Wr[:,i]*SA[i]*rock_f[:,i]*wet_f[i] # [mol/d]
 
-                    #diameter variation
-                    d_shrink = np.sum(rock_f[:,i-1]*Wr[:,i-1]*MM_min[:]/rho_rock)*dt # [m]
-                    d[:,i] = d[:,i-1] - 2*d_shrink*lamb[:,i-1] # [m]
-                    d[:,i][d[:,i] < 0] = 0
-                    delta_d[0,i] = d[0,i]
-                    delta_d[1:,i] = d[1:,i] - d[:-1,i] # [m]
-                    lamb[:,i], SSA[:,i], psd[:,i], SA[i] = smew.psd_evol(d[:,i], delta_d[:,i], d[:,i-1], delta_d[:,i-1], psd[:,i-1], n_d_cl, a, b, rho_rock)
-                    psd_rock_num[:,i] = smew.psd_number_from_mass(psd[:,i], d[:,i], rho_rock)
-
-                #wetness scaling of the surface area
-                wet_f[i], weathering_error, weathering_message = _wetness_SA_classes(
-                    s[i], keyword_ssa, pore_d_in, pore_cdf, d[:,i],
-                    SSA[:,i]*psd[:,i]*delta_d[:,i], mixalf_in, np.max(d[:,tt_app]),
-                )
-                if weathering_error != ErrorCode.OK:
-                    return None, weathering_error, weathering_message
-
-                #weathering fluxes
-                EW[:,i] = Wr[:,i]*SA[i]*rock_f[:,i]*wet_f[i] # [mol/d]
+    if frozen[-1]:
+        # Phase 1 computes Fs[i - 1] for frozen intervals, so fill the final step here.
+        air_vol = n * Zr * (1.0 - s[-1]) * 1000.0  # [L_air m-2]
+        k_diff = (D[-1] / Z_CO2 * 1000.0) / air_vol  # [d-1]
+        CO2_air_next = CO2_atm + (CO2_air[-1] - CO2_atm) * np.exp(-k_diff * dt)
+        Fs[-1] = air_vol * (CO2_air[-1] - CO2_air_next) / dt
 
     # Numba cannot construct dynamic heterogeneous dicts; return statically typed
     # tuples of (name, array) pairs, unpacked by the Python wrapper into a dict.

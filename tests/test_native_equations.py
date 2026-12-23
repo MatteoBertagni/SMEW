@@ -13,6 +13,7 @@ def test_private_extension_keeps_python_equations_importable():
     assert python_equations.__file__.endswith("equations.py")
     assert set(native.__pyx_capi__) == {
         "water_alk_residual", "biogeochem_residual",
+        "biogeochem_reduced_residual", "biogeochem_reduced_to_full",
         "cec_calcium_residual", "total_to_cec_residual",
         "f_cec_alk_to_conc_residual",
     }

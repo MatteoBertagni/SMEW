@@ -1,9 +1,12 @@
 """Every selected output must match its accepted reference at every timestep."""
 
+import functools
+
 import numpy as np
 import pytest
 
-from tests.support import CHECKS
+import smew
+from tests.support import CHECKS, load_baseline, run_scenario
 
 
 def assert_series_matches(actual, expected, time_days, *, label, rtol, atol):
@@ -66,3 +69,24 @@ def test_full_year_duration(notebook_run):
     assert notebook_run["duration_days"] == 365
     assert notebook_run["timestep_minutes"] == 10
     assert notebook_run["results"]["time_days"].size == 365 * 24 * 6
+
+
+def test_full_chemistry_solver_matches_reference(monkeypatch):
+    """The 16-unknown chemistry solve (use_reduced_solver=False) must still match.
+
+    The default 2-unknown solve and this original path are algebraically
+    equivalent, so both are held to the same references and tolerances.
+    """
+    monkeypatch.setattr(
+        smew, "biogeochem_balance",
+        functools.partial(smew.biogeochem_balance, use_reduced_solver=False),
+    )
+    results = run_scenario("default")["results"]
+    baseline = load_baseline("default")
+    np.testing.assert_array_equal(results["time_days"], baseline["time_days"])
+    for variable, rule in CHECKS["variables"].items():
+        assert_series_matches(
+            results[variable], baseline[variable], results["time_days"],
+            label=f"default[use_reduced_solver=False]/{variable} ({rule['units']})",
+            rtol=rule.get("rtol", CHECKS["comparison"]["rtol"]), atol=rule["atol"],
+        )

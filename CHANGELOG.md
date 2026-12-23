@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
+
+### Added
+
+- `biogeochem_balance(..., use_reduced_solver=True)`: the soil chemistry at each
+  timestep is now solved as a 2-unknown system in `[ln(H), ln(sqrt(f_Ca/Ca))]`,
+  with the other 14 species obtained in closed form. It is algebraically
+  equivalent to the previous 16-unknown system, keeps every concentration
+  positive, and is several times faster. Pass `use_reduced_solver=False` to use
+  the 16-unknown solve; both are checked against the same regression references.
+- Native-resolution CO2 sequestration accounting in `smew.co2`
+  (`co2_accounting`, `co2_accounting_numba`, `co2_accounting_from_biogeochem`,
+  and `co2_sequestration`).
+
+### Changed
+
+- Zero initial dissolved concentrations (`conc_in`) no longer fail with a
+  non-finite chemistry residual under the default reduced solver.
+- `soil_pore_pdf` uses `'campbell'` by default (was `'ding2016'`), as in the SMEW hydrology.
+- Pore PDFs use the exact derivative of the retention curve.
+- `biogeochem_balance` computes the pore CDF only once.
+- New `rock_rough_const` in `constants.py` for the rock roughness constants a and b.
 
 ### Fixed
 
@@ -10,13 +31,6 @@
 - The nonlinear wet surface fraction uses the rock area with roughness, as in `SA`, and works
   with a single size class or fully dissolved rock.
 - `biogeochem_balance` keeps `lmax` fixed at the maximum particle diameter at application.
-
-### Changed
-
-- `soil_pore_pdf` uses `'campbell'` by default (was `'ding2016'`), as in the SMEW hydrology.
-- Pore PDFs use the exact derivative of the retention curve.
-- `biogeochem_balance` computes the pore CDF only once.
-- New `rock_rough_const` in `constants.py` for the rock roughness constants a and b.
 
 ## 1.5.0
 

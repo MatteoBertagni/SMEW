@@ -13,8 +13,19 @@ import pytest
 from numba import config
 
 from smew import _utils
-from smew.equations import water_alk_equations
-from smew._utils import WATER_ALK_SYSTEM, TOTAL_TO_CEC_SYSTEM, _solve_system
+from smew.equations import (
+    biogeochem_equations,
+    biogeochem_reduced_equations,
+    biogeochem_reduced_to_full,
+    water_alk_equations,
+)
+from smew._utils import (
+    BIOGEOCHEM_REDUCED_SYSTEM,
+    BIOGEOCHEM_SYSTEM,
+    TOTAL_TO_CEC_SYSTEM,
+    WATER_ALK_SYSTEM,
+    _solve_system,
+)
 
 
 _minpack = pytest.importorskip("smew._native._minpack")
@@ -40,6 +51,35 @@ def test_native_water_alk_solver_reports_status_and_final_residual(alkalinity):
     np.testing.assert_allclose(residual, scipy_residual, atol=1e-16)
     if alkalinity == 0.00101901:
         np.testing.assert_allclose(state, [1e-6], rtol=1e-12, atol=0.)
+
+
+@pytest.mark.parametrize("with_al", (True, False))
+def test_native_biogeochem_reduced_matches_full_system(with_al):
+    from tests.test_equations import _exact_biogeochem_case
+
+    parameters, exact_full, exact_reduced = _exact_biogeochem_case(with_al=with_al)
+    reduced_initial = exact_reduced + np.array([0.5, -0.4])
+    state_2d, residual_2d, status_2d, evals_2d = _minpack.solve(
+        BIOGEOCHEM_REDUCED_SYSTEM, reduced_initial, parameters, xtol=1e-12,
+    )
+    assert status_2d == 1
+    assert evals_2d > 0
+    np.testing.assert_allclose(
+        residual_2d, biogeochem_reduced_equations(state_2d, *parameters), atol=1e-14,
+    )
+    np.testing.assert_allclose(residual_2d, 0.0, atol=1e-12)
+
+    expanded = np.array(biogeochem_reduced_to_full(state_2d, *parameters))
+    np.testing.assert_allclose(expanded, exact_full, rtol=1e-10, atol=1e-15)
+    np.testing.assert_allclose(
+        biogeochem_equations(expanded, *parameters), 0.0, atol=1e-11,
+    )
+
+    state_16d, _, status_16d, _ = _minpack.solve(
+        BIOGEOCHEM_SYSTEM, exact_full * 1.05, parameters, xtol=1e-12,
+    )
+    assert status_16d == 1
+    np.testing.assert_allclose(expanded, state_16d, rtol=1e-9, atol=1e-14)
 
 
 def test_numba_solver_entry_uses_raw_buffers_and_checks_layout():

@@ -12,6 +12,7 @@ this reference. Compiled ``*_numba`` entry points use the contract in
 
    biogeochem
    biogeochem2psd
+   co2
    hydroclimatic
    moisture
    vegetation
